@@ -39,13 +39,13 @@ def fmt(t: float) -> str:
     return f"{int(t // 60):02d}:{t % 60:04.1f}"
 
 
-class App(tk.Tk):
-    def __init__(self):
-        super().__init__()
-        self.title("考试异常行为检测 · 实时监控 / 录像分析上报")
+class App(tk.Frame):
+    """考试异常行为检测页面。既可嵌入主程序，也可独立运行（main()）。"""
+
+    def __init__(self, master=None, standalone: bool = False):
+        super().__init__(master)
+        self.standalone = standalone
         self.configure(bg=BG)
-        self.geometry(f"{APP_W}x{APP_H}")
-        self.minsize(1040, 760)
         init_fonts(self)
 
         self.q: "queue.Queue[tuple]" = queue.Queue()
@@ -80,7 +80,6 @@ class App(tk.Tk):
 
         self._build_style()
         self._build_ui()
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(40, self._tick_realtime)
         self.after(80, self._poll_queue)
 
@@ -576,14 +575,24 @@ class App(tk.Tk):
             messagebox.showinfo("提示", "还没有生成报告")
 
     def _on_close(self):
+        """释放摄像头/录像资源；是否销毁窗口交给主程序决定。"""
         if self.recording and self.recorder:
             self.recorder.stop()
         self._stop_monitor()
-        self.destroy()
+        if self.standalone:
+            self.master.destroy()
 
 
 def main():
-    App().mainloop()
+    root = tk.Tk()
+    root.title("考试异常行为检测 · 实时监控 / 录像分析上报")
+    root.configure(bg=BG)
+    root.geometry(f"{APP_W}x{APP_H}")
+    root.minsize(1040, 760)
+    app = App(root, standalone=True)
+    app.pack(fill="both", expand=True)
+    root.protocol("WM_DELETE_WINDOW", app._on_close)
+    root.mainloop()
 
 
 if __name__ == "__main__":

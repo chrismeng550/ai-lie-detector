@@ -16,13 +16,13 @@ AI 考试异常行为检测系统（同时保留 AI 陈述可信度分析功能�
 ### 1. 陈述可信度分析（早期功能，保留）
 - 画面链路：心率 rPPG、压力指数、眨眼、眉毛、嘴部、头动，个人基线校准。
 - 多模态：画面 40% + 声音韵律 35% + 文字特征 25%，字幕或 faster-whisper ASR。
-- CLI：`analyze_statement.py`；GUI：`gui.py`，在 `启动.bat` 菜单选 3 启动。
+- CLI：`analyze_statement.py`；GUI：`gui.py`，「陈述分析」标签页。
 - 输出：逐段分析过程、HTML 报告、时间线、通道卡片与指针仪表盘。
 
 ### 2. 考试异常行为检测（主线功能）
 - 实时检测：人脸离席/遮挡、多人脸、转头、低头、视线偏离、长时间闭眼、突然移动、人脸变小。
 - 规则带持续时间节流与异常值过滤，降低单帧误报。
-- 桌面 GUI：`cheat_gui.py`，在 `启动.bat` 菜单选 1 启动；有「实时监控」和「录像分析 / 上报」两页。
+- 桌面 GUI：`cheat_gui.py`，「考试检测」标签页；有「实时监控」和「录像分析 / 上报」两页。
 - 录像分析：`cheatdetect/analysis.py`，输出 `report.html`、`result.json`、事件截图。
 - 上报：默认本地归档 `output/cheat_upload/`；配置 `EXAM_UPLOAD_ENDPOINT` 后走 HTTP `/upload` + `/alert`。
 
@@ -49,15 +49,15 @@ AI 考试异常行为检测系统（同时保留 AI 陈述可信度分析功能�
 
 ## 三、启动方式
 
-**统一入口：根目录 `启动.bat`，双击后选数字进入所有功能**（作弊检测 / Web 服务 / 陈述分析 / GitHub 同步 / 安装依赖）。下面的独立 bat 保留作快捷方式，平时不用管。
+**统一入口：根目录 `启动.bat`，双击后打开一体化窗口，顶部标签点击切换**（考试检测 / 陈述分析 / 工具）。主程序 `app.py`，两个功能页为 `cheat_gui.py`、`gui.py` 的 Frame 类。
 
 ```bash
 cd /d/AI/ai-lie-detector
 # 桌面实时监控（推荐先试这个）
-在 启动.bat 菜单选 1
+打开主窗口的「考试检测」标签
 
 # Web 服务 + 浏览器 H5
-在 启动.bat 菜单选 2
+「工具」标签点启动 Web 服务
 浏览器打开 http://127.0.0.1:8000/app/
 
 # 摄像头探测
@@ -89,15 +89,15 @@ python -m venv .venv
 **完整操作手册：`docs/GITHUB_SYNC.md`**（含建仓库、推送、回家克隆、常见问题）。
 
 当前状态：已推送到 GitHub `https://github.com/chrismeng550/ai-lie-detector.git`，分支 `main`，
-本地与 `origin/main` 同步。代理与凭证助手已配置，`auto_sync.py`（自动同步）已就位，统一从 `启动.bat` 菜单 4/5 进入。
-公司改完代码在 `启动.bat` 菜单选 5 自动同步；回家执行：
+本地与 `origin/main` 同步。代理与凭证助手已配置，`auto_sync.py`（自动同步）已就位，统一在「工具」标签页操作。
+公司改完代码在「工具」标签点同步；回家执行：
 ```bash
 git clone https://github.com/chrismeng550/ai-lie-detector.git D:\AI\ai-lie-detector
 cd /d/AI/ai-lie-detector
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 ```
-然后也在 `启动.bat` 菜单选 5，开工前先 `git pull`。
+然后也在「工具」标签操作，开工前先 `git pull`。
 
 ### WorkBuddy 任务/对话
 - 必须用**同一个账号**登录；任务记录是云端同步的。

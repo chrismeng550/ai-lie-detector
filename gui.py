@@ -39,14 +39,14 @@ def fmt_time(t: float) -> str:
     return f"{int(t // 60):02d}:{t % 60:04.1f}"
 
 
-class App(tk.Tk):
+class App(tk.Frame):
+    """陈述分析页面。既可嵌入主程序，也可独立运行（main()）。"""
+
     # ------------------------------------------------------------------
-    def __init__(self):
-        super().__init__()
-        self.title("AI 陈述分析 · 多模态（画面 / 语音 / 文字）")
+    def __init__(self, master=None, standalone: bool = False):
+        super().__init__(master)
+        self.standalone = standalone
         self.configure(bg=BG)
-        self.geometry(f"{APP_W}x{APP_H}")
-        self.minsize(1060, 800)
         init_fonts(self)
 
         self.video_path: str | None = None
@@ -78,7 +78,7 @@ class App(tk.Tk):
         self.cur_win = -1
 
         self._build_ui()
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        # 内嵌到主窗口时由主窗口统一处理关闭；独立运行时单独绑定
         self.bind("<space>", lambda e: self._toggle_play())
         self.bind("<Left>", lambda e: self._seek_rel(-2))
         self.bind("<Right>", lambda e: self._seek_rel(2))
@@ -566,15 +566,25 @@ class App(tk.Tk):
             os.startfile(self.out["files"]["html"])  # type: ignore[attr-defined]
 
     def _on_close(self):
+        """释放资源；是否销毁窗口交给主程序决定。"""
         self.playing = False
         if self.cap is not None:
             self.cap.release()
-        self.destroy()
+            self.cap = None
+        if self.standalone:
+            self.master.destroy()
 
 
 def main():
-    app = App()
-    app.mainloop()
+    root = tk.Tk()
+    root.title("AI 陈述分析 · 多模态（画面 / 语音 / 文字）")
+    root.configure(bg=BG)
+    root.geometry(f"{APP_W}x{APP_H}")
+    root.minsize(1060, 800)
+    app = App(root, standalone=True)
+    app.pack(fill="both", expand=True)
+    root.protocol("WM_DELETE_WINDOW", app._on_close)
+    root.mainloop()
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@
 
 | 场景 | 做法 | 适用 |
 |---|---|---|
-| 本机看效果 | 双击 `启动.bat` 并选 2，访问 `http://127.0.0.1:8000/app/` | 开发、演示 |
+| 本机看效果 | 双击 `启动.bat`，在「工具」标签启动 Web 服务后访问 `http://127.0.0.1:8000/app/` | 开发、演示 |
 | Linux 服务器 | 用 systemd 托管 uvicorn，见下方 unit 示例 | 正式内网/云服务器 |
 | 容器 | `docker compose up -d --build` | 隔离环境、快速迁移 |
 | 公网 | Nginx 终止 SSL，反代 HTTP + WebSocket，见 `deploy/nginx.conf` | 手机 H5 / 小程序必须 HTTPS/WSS |
