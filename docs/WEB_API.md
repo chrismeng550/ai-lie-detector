@@ -22,7 +22,7 @@ cd /d/AI/ai-lie-detector
 .venv\Scripts\python -m uvicorn web.server:app --host 0.0.0.0 --port 8000
 ```
 
-Windows 也可双击 `run_web.bat`。
+Windows 可双击统一的 `启动.bat`，在菜单选 2。
 
 接口冒烟测试（服务启动后）：
 

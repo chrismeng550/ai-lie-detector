@@ -42,13 +42,11 @@
 0  退出
 ```
 
-下面各 `run_*.bat` 是各功能的独立快捷方式，保留给需要直接单开某项的场景，平时不用管。
-
 ## 三、五种用法
 
 ### 模式 A：图形界面（看效果，推荐）
 
-双击 `run_gui.bat`，或运行：
+在 `启动.bat` 菜单选 `3`，或运行：
 
 ```bash
 .venv\Scripts\python gui.py
@@ -67,7 +65,7 @@
 
 ### 模式 B：考试异常行为检测（实时监控 / 录像上报）
 
-双击 `run_cheat_gui.bat`，或运行：
+在 `启动.bat` 菜单选 `1`，或运行：
 
 ```bash
 .venv\Scripts\python cheat_gui.py
@@ -96,7 +94,7 @@
 
 ### 模式 C：Web / 小程序接口（手机端考试）
 
-双击 `run_web.bat`，或运行：
+在 `启动.bat` 菜单选 `2`，或运行：
 
 ```bash
 .venv\Scripts\python -m uvicorn web.server:app --host 0.0.0.0 --port 8000
@@ -128,10 +126,7 @@ WebSocket 支持两种帧格式：H5 用 `format:"jpeg"` 传 base64 JPEG；小�
 
 ### 模式 D：整段视频多模态分析（推荐）
 
-**最省事的方式：把视频文件直接拖到 `run_statement.bat` 上。**
-如果视频旁边有同名的 `.srt` / `.vtt` 字幕，会自动拿来用；没有就自己听。
-
-命令行方式：
+命令行方式（视频旁若有同名 `.srt` / `.vtt` 会自动使用；没有则自动语音识别）：
 
 ```bash
 # 有字幕文件
@@ -277,12 +272,7 @@ ai-lie-detector/
 ├── main.py                     # 模式E：纯画面压力监测
 ├── analyze_statement.py        # 模式D：多模态陈述分析（CLI 入口）
 ├── gui.py                      # 模式A：陈述分析图形界面
-├── run_gui.bat                 # 双击启动陈述分析 GUI（模式A）
 ├── cheat_gui.py                # 模式B：考试异常行为检测 GUI
-├── run_cheat_gui.bat           # 双击启动作弊检测 GUI（模式B）
-├── run_web.bat                 # 双击启动 Web / 小程序后端（模式C）
-├── run.bat                     # Windows 一键运行（模式E）
-├── run_statement.bat           # 拖视频进去就分析（模式D）
 ├── requirements.txt
 ├── .env.example                # 独立部署环境变量示例
 ├── Dockerfile                  # 容器化部署
