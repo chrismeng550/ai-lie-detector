@@ -18,9 +18,10 @@
 ```bash
 cd /d/AI/ai-lie-detector
 git remote add origin https://github.com/chrismeng550/ai-lie-detector.git
-git branch -M master
-git push -u origin master
+git branch -M main
+git push -u origin main
 ```
+（本仓库已完成这一步，默认分支是 `main`。）
 第一次 push 会弹出 GitHub 登录窗口（Git Credential Manager）：
 - Windows 用户直接点“登录 / Sign in”，在浏览器完成授权；
 - 若要求输入凭证，用Personal Access Token 代替密码（见下方“没弹登录窗怎么办”）。
@@ -111,8 +112,9 @@ curl -sS -o /dev/null -w "%{http_code}" https://github.com
 
 ## 五、当前仓库状态（已就绪的部分）
 
-- 本地 Git 仓库已初始化，分支 `master`，已有 2 个提交。
+- 本地 Git 仓库已初始化，分支 `main`，已推送到 GitHub（`origin/main`）。
 - `.gitignore` 已排除 `.venv/`、`output/`、`assets/`、模型缓存和 `.env`。
 - 代理与凭证助手已配置（`127.0.0.1:7890` + `credential.helper manager`）。
 - 同步脚本 `sync_push.bat`、`auto_sync.py`、`run_auto_sync.bat` 已就位。
-- **只差你在 GitHub 网页建空仓库并执行第一节第 2 步的 `git remote add` + `git push`。**
+- 已完成首次推送：`git push -u origin main` 成功，`origin/main` 与本地一致。
+- 现在只需双击 `run_auto_sync.bat` 即可开始自动同步。
