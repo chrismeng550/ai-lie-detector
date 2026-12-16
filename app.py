@@ -203,6 +203,17 @@ class MainApp(tk.Tk):
         self.pages["cheat"]._on_close()
         self.pages["stmt"]._on_close()
         self.pages["tools"].on_close()
+        # 关掉程序内打开的报告窗口
+        try:
+            from liedetector.report_view import VIEWERS
+            for w in list(VIEWERS):
+                try:
+                    w.destroy()
+                except Exception:
+                    pass
+            VIEWERS.clear()
+        except Exception:
+            pass
         self.destroy()
 
 

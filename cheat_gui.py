@@ -569,10 +569,8 @@ class App(tk.Frame):
             f"预警 {'成功' if a.get('ok') else a.get('error','失败')}"))
 
     def _open_report(self):
-        if self.an_report and os.path.isfile(self.an_report):
-            os.startfile(self.an_report)  # type: ignore[attr-defined]
-        else:
-            messagebox.showinfo("提示", "还没有生成报告")
+        from liedetector.report_view import open_report
+        open_report(self.an_report, "考试异常行为检测报告", self)
 
     def _on_close(self):
         """释放摄像头/录像资源；是否销毁窗口交给主程序决定。"""

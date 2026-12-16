@@ -148,6 +148,11 @@ class App(tk.Frame):
         # ---------- 信息条 ----------
         strip = tk.Frame(body, bg=BG)
         strip.pack(fill="x", pady=(8, 2))
+        self.btn_play = tk.Button(strip, text="▶ 播放", command=self._toggle_play,
+                                  bg=CYAN, fg="#04202a", activebackground="#67e8f9",
+                                  activeforeground="#04202a", bd=0, relief="flat",
+                                  font=font(10, True), padx=12, cursor="hand2")
+        self.btn_play.pack(side="left", padx=(0, 10))
         self.lb_time = tk.Label(strip, text="00:00.0 / 00:00.0", bg=BG, fg=TEXT, font=font(10, True))
         self.lb_time.pack(side="left")
         self.lb_win = tk.Label(strip, text="", bg=BG, fg=MUTED, font=font(10))
@@ -378,10 +383,13 @@ class App(tk.Frame):
         self.res = out["res"]
         self.vres = out["vres"]
         self.apanel.place_forget()
+        self.vcanvas.itemconfigure(self._idle_txt, state="hidden")
+        self.vcanvas.itemconfigure(self._idle_sub, state="hidden")
         self.vcanvas.place(relx=0.5, rely=0.5, anchor="center",
                            width=VIDEO_MAX_W, height=VIDEO_MAX_H)
         self.btn_run.configure(state="normal", bg=CYAN, fg="#04202a")
         self.btn_report.configure(state="normal")
+        self.btn_play.configure(state="normal", bg=CYAN, fg="#04202a")
 
         # 打开视频准备回放
         cap = cv2.VideoCapture(self.video_path)
@@ -409,6 +417,8 @@ class App(tk.Frame):
         self.card_txt.set_series([w.text for w in res.windows], self.duration)
 
         self.vcanvas.coords(self._img_item, VIDEO_MAX_W // 2, VIDEO_MAX_H // 2)
+        # 分析完成后让本页获得焦点，空格 / 左右键才生效
+        self.focus_set()
         self.cur_idx = 0
         self.cur_win = -1
         self._seek_to(0.0, autoplay=True)
@@ -434,6 +444,11 @@ class App(tk.Frame):
         self.scrub.set_time(t)
         if autoplay:
             self.playing = True
+            try:
+                self.btn_play.configure(text="❚❚ 暂停")
+            except Exception:
+                pass
+            self._tick()   # 必须启动帧循环，否则画面卡住不动
 
     def _toggle_play(self):
         if self.cap is None:
@@ -446,10 +461,15 @@ class App(tk.Frame):
             self._start_idx = self.cur_idx
             self._t0 = time.perf_counter() - (self.cur_idx - self._start_idx) / self.fps
             self.playing = True
+            self.btn_play.configure(text="❚❚ 暂停")
             self._tick()
 
     def _stop_play(self):
         self.playing = False
+        try:
+            self.btn_play.configure(text="▶ 播放")
+        except Exception:
+            pass
 
     def _seek_rel(self, dt: float):
         if self.cap is None or not getattr(self, "out", None):
@@ -464,7 +484,7 @@ class App(tk.Frame):
             return
         target = self._start_idx + int((time.perf_counter() - self._t0) * self.fps * self.speed)
         if target >= self.n_frames - 1:
-            self.playing = False
+            self._stop_play()
             return
         while self.cur_idx < target:
             if not self.cap.grab():
@@ -562,8 +582,9 @@ class App(tk.Frame):
             self.vcanvas.itemconfigure(it, state="hidden")
 
     def _open_report(self):
-        if self.out and os.path.isfile(self.out["files"]["html"]):
-            os.startfile(self.out["files"]["html"])  # type: ignore[attr-defined]
+        from liedetector.report_view import open_report
+        path = self.out["files"]["html"] if self.out else ""
+        open_report(path, "陈述分析报告 · 多模态", self)
 
     def _on_close(self):
         """释放资源；是否销毁窗口交给主程序决定。"""
