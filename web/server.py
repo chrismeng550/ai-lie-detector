@@ -27,8 +27,11 @@ from pydantic import BaseModel, Field
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from cheatdetect.analysis import analyze_video, level_of          # noqa: E402
-from cheatdetect.core import CheatConfig, Event, RiskEngine       # noqa: E402
+from cheatdetect.analysis import (analyze_video, level_of,        # noqa: E402
+                                  load_reference_descriptor,
+                                  save_reference_descriptor)
+from cheatdetect.core import (CheatConfig, Event, RiskEngine,     # noqa: E402
+                              condition_label, EXTERNAL_SIGNALS)
 from cheatdetect.uploader import UploadConfig, Uploader           # noqa: E402
 from liedetector.face import FaceTracker                          # noqa: E402
 from liedetector.progress import quiet_stderr                    # noqa: E402
@@ -170,6 +173,12 @@ class AlertIn(BaseModel):
     source: str = "client"
 
 
+class SignalIn(BaseModel):
+    code: str = Field(..., description="tab_hidden / fullscreen_exit / window_blur / devtools_open / copy_paste / multi_screen")
+    detail: str = ""
+    risk: float = 0.0
+
+
 # ======================================================================
 # 基础 / 会话
 # ======================================================================
@@ -181,15 +190,28 @@ def health():
 @app.get("/api/config")
 def config(request: Request):
     check_token(request)
+    cfg = CheatConfig()
     return {
-        "target_fps": CheatConfig().target_fps,
+        "target_fps": cfg.target_fps,
         "thresholds": {
-            "face_lost_sec": CheatConfig().face_lost_sec,
-            "yaw_limit_deg": CheatConfig().yaw_limit_deg,
-            "pitch_limit_deg": CheatConfig().pitch_limit_deg,
-            "gaze_limit": CheatConfig().gaze_limit,
+            "face_lost_sec": cfg.face_lost_sec,
+            "yaw_limit_deg": cfg.yaw_limit_deg,
+            "pitch_limit_deg": cfg.pitch_limit_deg,
+            "gaze_limit": cfg.gaze_limit,
+            "baseline_sec": cfg.baseline_sec,
+            "multi_face_confirm_sec": cfg.multi_face_confirm_sec,
+            "identity_threshold": cfg.identity_threshold,
+            "occluded_sec": cfg.occluded_sec,
+            "escalation_window_sec": cfg.escalation_window_sec,
         },
         "levels": {"low": 35, "mid_low": 55, "mid_high": 70},
+        "external_signals": {k: {"label": v[0], "severity": v[1], "score": v[2]}
+                             for k, v in EXTERNAL_SIGNALS.items()},
+        "condition_labels": {k: condition_label(k) for k in (
+            "calibrating", "face_missing", "camera_occluded", "multi_face",
+            "head_turn", "head_down", "head_down_long", "gaze_side", "gaze_down",
+            "desk_gaze", "eye_closed", "motion_jump", "face_small",
+            "identity_mismatch", "sustained_anomaly")},
         "disclaimer": "输出为风险线索，不构成作弊结论，必须人工复核。",
     }
 
@@ -205,9 +227,12 @@ def create_session(body: SessionIn, request: Request):
         "mode": body.mode,
         "meta": body.meta,
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "created_ts": time.time(),
         "consent": None,
         "events": [],
         "videos": [],
+        "reference_face": "",
+        "reference_path": "",
     }
     # 给前端下发会话级短期 token，避免把全局 token 写死在外部前端代码里
     session_token = _issue_session_token(sid)
@@ -218,6 +243,8 @@ def create_session(body: SessionIn, request: Request):
         "ws_url": f"/ws/monitor/{sid}?token={session_token}",
         "upload_url": f"/api/videos?session_id={sid}&token={session_token}",
         "consent_url": f"/api/sessions/{sid}/consent?token={session_token}",
+        "reference_url": f"/api/sessions/{sid}/reference?token={session_token}",
+        "signal_url": f"/api/sessions/{sid}/signals?token={session_token}",
         "token": session_token,
         "token_ttl": TOKEN_TTL,
     }
@@ -232,6 +259,64 @@ def save_consent(sid: str, body: ConsentIn, request: Request):
         "recorded_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
     return {"ok": True, "consent": session["consent"]}
+
+
+@app.post("/api/sessions/{sid}/reference")
+async def enroll_reference(sid: str, request: Request, file: UploadFile = File(...)):
+    """上传考前基准照（正脸清晰照），后续实时/录像分析自动做身份比对。"""
+    check_session_access(request, sid)
+    session = _session_or_404(sid)
+    ext = os.path.splitext(file.filename or "")[1].lower() or ".jpg"
+    if ext not in (".jpg", ".jpeg", ".png", ".bmp", ".webp"):
+        raise HTTPException(status_code=400, detail="unsupported image type")
+    ref_dir = os.path.join(DATA, "sessions", sid)
+    os.makedirs(ref_dir, exist_ok=True)
+    img_path = os.path.join(ref_dir, "reference" + ext)
+    with open(img_path, "wb") as f:
+        f.write(await file.read())
+    try:
+        desc = load_reference_descriptor(img_path)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(e))
+    npy_path = save_reference_descriptor(desc, os.path.join(ref_dir, "reference.npy"))
+    session["reference_face"] = img_path
+    session["reference_path"] = npy_path
+    live = LIVE.get(sid)
+    if live is not None and live.get("engine") is not None:
+        live["engine"].set_reference(desc)
+    return {"ok": True, "session_id": sid, "enrolled": True}
+
+
+def _process_signal(sid: str, code: str, detail: str = "", risk: float = 0.0) -> dict:
+    """前端上报的切屏/退出全屏等信号：写入会话事件并触发预警。"""
+    session = SESSIONS.get(sid)
+    if session is None:
+        return {"ok": False, "error": "session not found"}
+    live = LIVE.get(sid)
+    if live is not None and live.get("engine") is not None:
+        t = max(0.0, time.time() - live["start"])
+        ev = live["engine"].push_external(t, code, detail)
+    else:
+        t = max(0.0, time.time() - session.get("created_ts", time.time()))
+        label, sev, score = EXTERNAL_SIGNALS.get(code, ("外部异常信号", 2, 35.0))
+        ev = Event(t, code, label, sev, score, detail or "前端上报")
+    d = ev.as_dict()
+    session["events"].append(d)
+    if ev.severity >= 2:
+        UPLOADER.send_alert({
+            "source": "client_signal", "session_id": sid,
+            "risk": risk or round(ev.score, 1), "event": d,
+            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        })
+    return {"ok": True, "session_id": sid, "event": d}
+
+
+@app.post("/api/sessions/{sid}/signals")
+def post_signal(sid: str, body: SignalIn, request: Request):
+    """前端事件上报：切屏 / 退出全屏 / 窗口失焦 / 复制粘贴 / 多屏 等。"""
+    check_session_access(request, sid)
+    _session_or_404(sid)
+    return _process_signal(sid, body.code, body.detail, body.risk)
 
 
 @app.get("/api/sessions/{sid}")
@@ -257,7 +342,17 @@ def _get_live(sid: str) -> dict:
     if live is None:
         with quiet_stderr(True):
             tracker = FaceTracker(max_num_faces=4, video_mode=True)
-        live = {"tracker": tracker, "engine": RiskEngine(CheatConfig()),
+        ref_desc = None
+        session = SESSIONS.get(sid) or {}
+        ref_path = session.get("reference_path") or ""
+        if ref_path and os.path.isfile(ref_path):
+            try:
+                import numpy as np
+                ref_desc = np.load(ref_path)
+            except Exception:
+                ref_desc = None
+        live = {"tracker": tracker,
+                "engine": RiskEngine(CheatConfig(), reference=ref_desc),
                 "start": time.time(), "frame_no": 0}
         LIVE[sid] = live
     return live
@@ -290,9 +385,17 @@ def _process_frame(sid: str, frame, elapsed: float, ts_ms: int):
         "level": level_of(state.risk),
         "face_count": state.face_count,
         "conditions": state.conditions,
+        "condition_labels": [condition_label(c) for c in state.conditions],
         "yaw": round(state.yaw, 1),
         "pitch": round(state.pitch, 1),
+        "yaw_dev": round(state.yaw_dev, 1),
+        "pitch_dev": round(state.pitch_dev, 1),
         "gaze_x": round(state.gaze_x, 3),
+        "gaze_dx": round(state.gaze_dx, 3),
+        "calibrated": bool(state.calibrated),
+        "calib_progress": round(float(state.calib_progress), 2),
+        "occluded": bool(state.occluded),
+        "identity_sim": round(float(state.identity_sim), 3),
         "events": [e.as_dict() for e in events],
     }
 
@@ -320,6 +423,14 @@ async def ws_monitor(websocket: WebSocket, sid: str):
                 continue
             if typ == "end":
                 break
+            if typ == "signal":
+                # 前端上报：切屏 / 退出全屏 / 窗口失焦 / 复制粘贴 等
+                code = str(msg.get("code") or msg.get("event") or "").strip()
+                detail = str(msg.get("detail") or "")
+                out = await asyncio.to_thread(_process_signal, sid, code, detail,
+                                              float(msg.get("risk") or 0.0))
+                await websocket.send_json({"type": "signal_result", **out})
+                continue
             if typ != "frame":
                 await websocket.send_json({"type": "error", "detail": "unknown message type"})
                 continue
@@ -404,7 +515,8 @@ def _find_video(video_id: str) -> Optional[str]:
     return None
 
 
-def _run_analysis(task_id: str, video_path: str, auto_upload: bool):
+def _run_analysis(task_id: str, video_path: str, auto_upload: bool,
+                  reference_face: Optional[str] = None):
     task = TASKS[task_id]
     task["status"] = "running"
     task["detail"] = "初始化人脸模型"
@@ -413,7 +525,8 @@ def _run_analysis(task_id: str, video_path: str, auto_upload: bool):
             task["progress"] = float(p)
             task["detail"] = detail
         res = analyze_video(video_path, out_dir=os.path.join(DATA, "tasks", task_id),
-                            progress_cb=cb, do_upload=auto_upload)
+                            progress_cb=cb, do_upload=auto_upload,
+                            reference_face=reference_face)
         task["status"] = "done"
         task["progress"] = 1.0
         task["detail"] = "分析完成"
@@ -423,6 +536,10 @@ def _run_analysis(task_id: str, video_path: str, auto_upload: bool):
             "duration": round(res["duration"], 1),
             "events": [e.as_dict() for e in res["events"]],
             "event_count": len(res["events"]),
+            "incidents": res.get("incidents", []),
+            "audio": res.get("audio", {}),
+            "identity": res.get("identity", {}),
+            "calibration": res.get("calibration", {}),
             "report_url": f"/api/reports/{task_id}?token={task.get('token') or TOKEN}",
             "report_path": res["files"]["html"],
             "upload_video": res.get("upload_video"),
@@ -449,7 +566,10 @@ def start_analysis(body: AnalyzeIn, request: Request, background_tasks: Backgrou
         "token": caller_token,
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
-    background_tasks.add_task(_run_analysis, task_id, path, body.auto_upload)
+    session = SESSIONS.get(sid) or {}
+    ref_path = session.get("reference_path") or ""
+    background_tasks.add_task(_run_analysis, task_id, path, body.auto_upload,
+                              ref_path if (ref_path and os.path.isfile(ref_path)) else None)
     return {"task_id": task_id,
             "status_url": f"/api/tasks/{task_id}?token={caller_token}"}
 

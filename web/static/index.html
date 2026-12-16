@@ -53,6 +53,11 @@ a{color:var(--cyan);font-size:13px}
     </div>
     <div class="stat" id="sessionInfo">会话：未创建</div>
     <label><input type="checkbox" id="consent" style="width:auto;min-width:0"> 我同意在考试期间使用摄像头进行异常行为风险提示</label>
+    <div class="row" style="margin-top:8px">
+      <input type="file" id="refFile" accept="image/*" style="font-size:12px">
+      <button id="btnRef" disabled>上传考前基准照（可选）</button>
+    </div>
+    <div class="stat" id="refStat">未上传基准照：不做身份核验</div>
   </div>
 
   <div class="card">
@@ -106,9 +111,40 @@ $('btnSession').onclick = async () => {
     if(d.token) $('token').value = d.token;
     $('sessionInfo').textContent = `会话：${SID} · 考试 ${$('examId').value.trim()}`;
     $('btnLive').disabled = true; $('btnRecord').disabled = true; $('btnUpload').disabled = false;
+    $('btnRef').disabled = false;
     $('liveStat').textContent = '会话已创建，请授权摄像头';
   } catch(e){ alert('创建会话失败：'+e.message); }
 };
+
+$('btnRef').onclick = async () => {
+  const f = $('refFile').files[0];
+  if(!SID){ alert('请先创建会话'); return; }
+  if(!f){ alert('请先选择一张正脸清晰照片'); return; }
+  try{
+    const fd = new FormData(); fd.append('file', f);
+    const r = await api(`/api/sessions/${SID}/reference?token=${TOKEN()}`, {method:'POST', headers:{'X-Exam-Token':TOKEN()}, body:fd});
+    $('refStat').textContent = r.enrolled ? '基准照已录入：考中将自动比对是否本人' : '录入失败';
+  }catch(e){ $('refStat').textContent = '基准照录入失败：'+e.message; }
+};
+
+function sendSignal(code, detail){
+  if(!SID) return;
+  if(WS && WS.readyState===1){ WS.send(JSON.stringify({type:'signal', code, detail:detail||''})); return; }
+  api(`/api/sessions/${SID}/signals?token=${TOKEN()}`, {method:'POST', headers:H(), body:JSON.stringify({code, detail:detail||''})}).catch(()=>{});
+}
+let SIGNAL_BOUND = false, WAS_FULL = false;
+function bindSignals(){
+  if(SIGNAL_BOUND) return; SIGNAL_BOUND = true;
+  document.addEventListener('visibilitychange', () => {
+    if(document.hidden) sendSignal('tab_hidden', '页面切到后台/切屏');
+  });
+  document.addEventListener('fullscreenchange', () => {
+    const full = !!document.fullscreenElement;
+    if(WAS_FULL && !full) sendSignal('fullscreen_exit', '退出全屏');
+    WAS_FULL = full;
+  });
+  window.addEventListener('blur', () => { if(!document.hidden) sendSignal('window_blur', '考试窗口失焦'); });
+}
 
 $('btnCamera').onclick = async () => {
   if(!SID){ alert('请先创建会话'); return; }
@@ -145,6 +181,7 @@ $('btnLive').onclick = () => {
   WS.onopen = () => {
     $('btnLive').textContent='停止实时检测';
     $('liveStat').textContent='实时检测中…';
+    bindSignals();
     const ctx=$('canvas').getContext('2d');
     window.__frameTimer=setInterval(()=>{
       if(!WS||WS.readyState!==1||!STREAM) return;
@@ -157,8 +194,13 @@ $('btnLive').onclick = () => {
     if(d.type==='frame_result'){
       $('liveScore').textContent=Math.round(d.risk);
       setGauge($('liveGauge'),d.risk);
-      $('liveStat').textContent=`人脸 ${d.face_count} · 偏航 ${d.yaw}° · 俯仰 ${d.pitch}° · 线索 ${d.conditions.join('、')||'无'}`;
+      const cal = d.calibrated ? '已校准' : `基线校准 ${Math.round((d.calib_progress||0)*100)}%`;
+      const id = (d.identity_sim>=0) ? ` · 身份相似度 ${d.identity_sim}` : '';
+      const labels = d.condition_labels && d.condition_labels.length ? d.condition_labels.join('、') : (d.conditions.join('、')||'无');
+      $('liveStat').textContent=`人脸 ${d.face_count} · 偏航 ${d.yaw}°（偏离 ${d.yaw_dev??0}°）· 俯仰 ${d.pitch}° · ${cal}${id} · 线索 ${labels}`;
       d.events.forEach(ev=>addEvent($('liveEvents'),ev));
+    } else if(d.type==='signal_result'){
+      if(d.event) addEvent($('liveEvents'), d.event);
     } else if(d.type==='error'){ $('liveStat').textContent='错误：'+d.detail; }
   };
   WS.onclose = () => { clearInterval(window.__frameTimer); WS=null; $('btnLive').textContent='开始实时检测'; };
@@ -214,6 +256,9 @@ function pollTask(id){
         setGauge($('anGauge'),r.overall);
         $('anEvents').innerHTML='';
         r.events.forEach(ev=>addEvent($('anEvents'),ev));
+        const aud = r.audio && r.audio.has_audio ? `人声占比 ${Math.round((r.audio.speech_ratio||0)*100)}%` : '无音轨';
+        const idn = r.identity && r.identity.enabled ? `身份核验均值 ${r.identity.mean_similarity}` : '未做身份核验';
+        $('anStat').textContent=`分析完成：异常片段 ${(r.incidents||[]).length} 个 · ${aud} · ${idn}`;
         const a=$('reportLink'); a.href=r.report_url+'&token='+TOKEN(); a.classList.remove('hide');
         a.textContent=`打开分析报告（${r.event_count} 条事件）`;
       } else if(t.status==='failed'){ clearInterval(timer); $('anStat').textContent='分析失败：'+t.detail; }

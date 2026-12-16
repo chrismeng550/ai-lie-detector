@@ -22,9 +22,12 @@ from PIL import Image, ImageTk
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
-from cheatdetect.analysis import analyze_video, level_of          # noqa: E402
+from cheatdetect import identity as face_identity                 # noqa: E402
+from cheatdetect.analysis import (analyze_video, level_of,        # noqa: E402
+                                  save_reference_descriptor)
 from cheatdetect.camera import CameraStream, SegmentRecorder      # noqa: E402
-from cheatdetect.core import CheatConfig, RiskEngine, annotate    # noqa: E402
+from cheatdetect.core import (CheatConfig, RiskEngine, annotate,  # noqa: E402
+                              condition_label)
 from cheatdetect.uploader import UploadConfig, Uploader           # noqa: E402
 from liedetector.face import FaceTracker                          # noqa: E402
 from liedetector.gui_widgets import (BG, BORDER, CYAN, DIM, GREEN,  # noqa: E402
@@ -57,6 +60,9 @@ class App(tk.Frame):
         self.last_detect = 0.0
         self.rt_state = None
         self.snap_dir = ""
+        self._last_frame = None
+        self._last_face = None
+        self.live_ref_desc = None
 
         self.recording = False
         self.recorder: SegmentRecorder | None = None
@@ -65,6 +71,7 @@ class App(tk.Frame):
         self.result: dict | None = None
         self.an_report = ""
         self.an_video_var = tk.StringVar()
+        self.ref_var = tk.StringVar()
         self.cam_var = tk.StringVar(value="0")
         self.seg_var = tk.StringVar(value="300")
         self.auto_alert_var = tk.BooleanVar(value=True)
@@ -121,9 +128,9 @@ class App(tk.Frame):
         tree = ttk.Treeview(frame, height=height,
                             columns=("time", "level", "type", "score", "detail"),
                             show="headings")
-        for key, title, w in (("time", "时间", 54), ("level", "级别", 48),
-                              ("type", "类型", 110), ("score", "分值", 44),
-                              ("detail", "依据", 210)):
+        for key, title, w in (("time", "时间", 44), ("level", "级别", 38),
+                              ("type", "类型", 122), ("score", "分值", 34),
+                              ("detail", "依据", 140)):
             tree.heading(key, text=title)
             tree.column(key, width=w, anchor="w", stretch=(key == "detail"))
         sb = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
@@ -206,6 +213,15 @@ class App(tk.Frame):
                        selectcolor="#1b2531", highlightthickness=0, bd=0,
                        font=font(9)).pack(side="left")
 
+        idbar = tk.Frame(self.tab_rt, bg=BG)
+        idbar.pack(fill="x", padx=12, pady=(0, 4))
+        self.btn_enroll = self._btn(idbar, "采集基准人脸（当前画面）", self._enroll_face)
+        self.btn_enroll.pack(side="left")
+        self._btn(idbar, "清除基准", self._clear_live_ref).pack(side="left", padx=(6, 0))
+        self.lb_id = tk.Label(idbar, text="身份核验：未采集基准（可选，采集后实时比对是否本人）",
+                              bg=BG, fg=MUTED, font=font(9))
+        self.lb_id.pack(side="left", padx=(10, 0))
+
         body = tk.Frame(self.tab_rt, bg=BG)
         body.pack(fill="both", expand=True, padx=12, pady=(4, 10))
         left = tk.Frame(body, bg=BG)
@@ -257,6 +273,18 @@ class App(tk.Frame):
                        bg=BG, fg="#9fb0c2", activebackground=BG,
                        selectcolor="#1b2531", highlightthickness=0, bd=0,
                        font=font(9)).pack(side="left", padx=(10, 0))
+
+        refbar = tk.Frame(self.tab_an, bg=BG)
+        refbar.pack(fill="x", padx=12, pady=(0, 4))
+        tk.Label(refbar, text="身份核验基准照（可选）", bg=BG, fg=MUTED,
+                 font=font(9)).pack(side="left")
+        tk.Entry(refbar, textvariable=self.ref_var, bg=PANEL, fg=TEXT,
+                 relief="flat", font=font(9), insertbackground=TEXT,
+                 width=46).pack(side="left", padx=(8, 6), ipady=3)
+        self._btn(refbar, "选择基准照", self._pick_ref).pack(side="left", padx=(0, 6))
+        self._btn(refbar, "清除", self._clear_ref_path).pack(side="left", padx=(0, 8))
+        tk.Label(refbar, text="提供后自动比对考中是否本人（正脸清晰照）", bg=BG, fg=DIM,
+                 font=font(9)).pack(side="left")
 
         upf = tk.Frame(self.tab_an, bg=PANEL, padx=10, pady=6)
         upf.pack(fill="x", padx=12, pady=(0, 6))
@@ -330,6 +358,8 @@ class App(tk.Frame):
         self.tracker = tracker
         self.engine = RiskEngine(CheatConfig())
         self.engine.reset()
+        if self.live_ref_desc is not None:
+            self.engine.set_reference(self.live_ref_desc)
         self.monitoring = True
         self.monitor_start = time.time()
         self.last_detect = 0.0
@@ -345,11 +375,13 @@ class App(tk.Frame):
 
     def _stop_monitor(self):
         self.monitoring = False
+        self._last_frame = None
+        self._last_face = None
         if self.stream is not None:
             self.stream.stop()
             self.stream = None
         if self.tracker is not None:
-            self.tracker.close()
+            self.tracker.close()      # 后台异步释放，不卡界面
             self.tracker = None
         self.lb_rt_status.configure(text="状态：已停止", fg=MUTED)
         self.btn_monitor.configure(text="开始监控", bg=CYAN)
@@ -388,6 +420,40 @@ class App(tk.Frame):
             else:
                 self.lb_rt_upload.configure(text="本次没有生成录像文件")
 
+    def _enroll_face(self):
+        if not self.monitoring or self._last_frame is None or self._last_face is None:
+            messagebox.showinfo("提示", "请先开始监控，并确保人脸出现在画面中")
+            return
+        try:
+            desc = face_identity.descriptor(self._last_frame, self._last_face.landmarks)
+            if desc is None:
+                raise RuntimeError("当前画面无法提取人脸特征")
+            path = os.path.join(ROOT, "models", "face_refs", "live_ref.npy")
+            save_reference_descriptor(desc, path)
+            self.live_ref_desc = desc
+            if self.engine is not None:
+                self.engine.set_reference(desc)
+            self.lb_id.configure(text=f"身份核验：已采集基准（{time.strftime('%H:%M:%S')}）· 实时比对中",
+                                 fg=GREEN)
+        except Exception as e:
+            messagebox.showerror("采集失败", str(e))
+
+    def _clear_live_ref(self):
+        self.live_ref_desc = None
+        if self.engine is not None:
+            self.engine.set_reference(None)
+        self.lb_id.configure(text="身份核验：未采集基准（可选，采集后实时比对是否本人）", fg=MUTED)
+
+    def _pick_ref(self):
+        p = filedialog.askopenfilename(
+            title="选择身份核验基准照",
+            filetypes=[("图片", "*.jpg *.jpeg *.png *.bmp *.webp"), ("所有文件", "*.*")])
+        if p:
+            self.ref_var.set(p)
+
+    def _clear_ref_path(self):
+        self.ref_var.set("")
+
     def _tick_realtime(self):
         try:
             if self.monitoring and self.stream is not None:
@@ -398,13 +464,20 @@ class App(tk.Frame):
                         self.last_detect = now
                         t = time.time() - self.monitor_start
                         face = self.tracker.process(frame, int(t * 1000))
+                        self._last_frame = frame
+                        self._last_face = face
                         st, events = self.engine.update(t, face, frame)
                         self.rt_state = st
                         self.rt_gauge.set(st.risk, level_of(st.risk))
+                        cal = ("已校准" if st.calibrated
+                               else f"基线校准 {st.calib_progress * 100:.0f}%")
+                        cond = "、".join(condition_label(c) for c in st.conditions) or "无"
+                        id_txt = (f" · 身份 {st.identity_sim:.2f}"
+                                  if st.identity_sim is not None and st.identity_sim >= 0 else "")
                         self.lb_rt_detail.configure(text=(
-                            f"人脸 {st.face_count} · 偏航 {st.yaw:.0f}° · "
-                            f"俯仰 {st.pitch:.0f}° · 视线 {st.gaze_x:.2f}\n"
-                            f"当前线索：{'、'.join(st.conditions) or '无'}"))
+                            f"人脸 {st.face_count} · 偏航 {st.yaw:.0f}°（偏离 {st.yaw_dev:+.0f}°）· "
+                            f"俯仰 {st.pitch:.0f}° · 视线 {st.gaze_x:.2f}{id_txt}\n"
+                            f"{cal} · 当前线索：{cond}"))
                         if events:
                             self._handle_events(frame, events)
                         vis = annotate(frame, st)
@@ -491,16 +564,18 @@ class App(tk.Frame):
 
         out = os.path.join(ROOT, "output", "cheat_analysis",
                            time.strftime("%Y%m%d_%H%M%S"))
+        ref = self.ref_var.get().strip() or None
         th = threading.Thread(
             target=self._work_analysis,
-            args=(path, out, bool(self.auto_upload_an_var.get())),
+            args=(path, out, bool(self.auto_upload_an_var.get()), ref),
             daemon=True)
         th.start()
 
-    def _work_analysis(self, path, out, do_upload):
+    def _work_analysis(self, path, out, do_upload, ref=None):
         try:
             res = analyze_video(
                 path, out_dir=out, do_upload=do_upload,
+                reference_face=ref,
                 progress_cb=lambda p, d: self.q.put(("progress", p, d)))
             self.q.put(("done", res))
         except Exception as e:
@@ -537,13 +612,20 @@ class App(tk.Frame):
             self.an_tree.insert("", 0, tags=(tag,), values=(
                 f"{ev.t:.1f}s", sev_name.get(ev.severity, "提示"),
                 ev.label, f"{ev.score:.0f}", ev.detail))
+        inc = res.get("incidents", [])
         self.lb_an_summary.configure(
             text=(f"综合风险 {res['overall']:.0f}（{res['level']}） · "
-                  f"事件 {len(res['events'])} 条 · {res['duration']:.1f}s"),
+                  f"事件 {len(res['events'])} 条 · 异常片段 {len(inc)} 个 · "
+                  f"{res['duration']:.1f}s"),
             fg=(RED if res["overall"] >= 70 else "#fbbf24"))
         self.an_report = res.get("files", {}).get("html", "")
+        aud = res.get("audio", {}) or {}
+        ident = res.get("identity", {}) or {}
+        aud_txt = (f"人声 {aud.get('speech_ratio', 0) * 100:.0f}%"
+                   if aud.get("has_audio") else "无音轨")
+        id_txt = ("身份已核验" if ident.get("enabled") else "未做身份核验")
         self.lb_an_files.configure(text=(
-            f"报告：{os.path.basename(self.an_report)} · "
+            f"报告：{os.path.basename(self.an_report)} · {aud_txt} · {id_txt} · "
             f"目录：{os.path.basename(res['out_dir'])}"))
         up = res.get("upload_video")
         if up:

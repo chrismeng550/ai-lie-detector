@@ -11,8 +11,8 @@ from __future__ import annotations
 import os
 import sys
 import urllib.request
-from dataclasses import dataclass
-from typing import List, Optional
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -46,7 +46,8 @@ class FaceResult:
     yaw: float                     # 左右转头，度
     pitch: float                   # 抬头低头，度
     roll: float                    # 歪头，度
-    face_count: int = 1            # 画面中检出的人脸数（作弊检测需要多人脸）
+    face_count: int = 1            # 画面中「有效」人脸数（已过滤远处海报/照片小脸）
+    other_faces: Tuple[tuple, ...] = field(default_factory=tuple)  # 其它有效人脸框
 
     @property
     def ok(self) -> bool:
@@ -86,7 +87,8 @@ class FaceTracker:
                  min_detection_confidence: float = 0.5,
                  min_tracking_confidence: float = 0.5,
                  max_num_faces: int = 1,
-                 video_mode: bool = True):
+                 video_mode: bool = True,
+                 min_other_face_ratio: float = 0.12):
         self._mode = None
         self._size = None
         self._cam = None
@@ -95,6 +97,11 @@ class FaceTracker:
         self._video_mode = video_mode
         self._last_ts = -1
         self.face_count = 0
+        # 次要人脸过滤：面积至少是主人脸的 12%，且框宽/高不低于画面的 5%/7%，
+        # 用来过滤墙上海报、照片、远处路人这类"假多人"。
+        self.min_other_face_ratio = float(min_other_face_ratio)
+        self._other_boxes: List[tuple] = []
+        self._main_matrix = None       # 主脸对应的 4x4 姿态矩阵（tasks 模式）
 
         try:
             import mediapipe as mp
@@ -123,7 +130,7 @@ class FaceTracker:
                     min_face_presence_confidence=min_detection_confidence,
                     min_tracking_confidence=min_tracking_confidence,
                     output_face_blendshapes=False,
-                    output_facial_transformation_matrixes=False,
+                    output_facial_transformation_matrixes=True,
                 )
                 self._landmarker = vision.FaceLandmarker.create_from_options(opts)
                 self._mode = "tasks"
@@ -147,12 +154,31 @@ class FaceTracker:
                            "请安装 mediapipe>=0.10 或 1.x")
 
     # ------------------------------------------------------------------
-    def close(self):
-        for obj in (self._landmarker, self._mesh):
-            try:
-                obj.close()
-            except Exception:
-                pass
+    def close(self, wait: bool = False):
+        """释放底层模型。
+
+        MediaPipe 1.x 在 Windows 上 close() 可能阻塞几十秒，默认放到后台线程
+        异步释放，调用方（GUI / 接口 / 录像分析）立即返回、不卡界面。
+        """
+        objs = [self._landmarker, self._mesh]
+        self._landmarker = None
+        self._mesh = None
+
+        def _do():
+            for obj in objs:
+                if obj is None:
+                    continue
+                try:
+                    obj.close()
+                except Exception:
+                    pass
+
+        if wait:
+            _do()
+        else:
+            import threading
+            threading.Thread(target=_do, daemon=True,
+                             name="mediapipe-close").start()
 
     # ------------------------------------------------------------------
     def _infer_multi(self, rgb, w, h, ts):
@@ -216,15 +242,36 @@ class FaceTracker:
 
         rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         pts = self._infer(rgb, w, h, timestamp_ms)
+        self._other_boxes = []
         if pts is None or len(pts) < 400:
             return None
 
         x1, y1 = pts.min(axis=0)
         x2, y2 = pts.max(axis=0)
+        main_area = max(float((x2 - x1) * (y2 - y1)), 1.0)
+
+        # 从所有检出人脸里筛出「有效」的次要人脸
+        others = []
+        for op in getattr(self, "_all_faces", []):
+            if op is pts or len(op) < 400:
+                continue
+            ox1, oy1 = op.min(axis=0)
+            ox2, oy2 = op.max(axis=0)
+            ow, oh = float(ox2 - ox1), float(oy2 - oy1)
+            oarea = ow * oh
+            if oarea < main_area * self.min_other_face_ratio:
+                continue
+            if ow < w * 0.05 or oh < h * 0.07:
+                continue
+            others.append((float(ox1), float(oy1), float(ox2), float(oy2)))
+        self._other_boxes = others
+        self.face_count = 1 + len(others)
+
         yaw, pitch, roll = self._head_pose(pts)
         return FaceResult(landmarks=pts, bbox=(float(x1), float(y1), float(x2), float(y2)),
                           yaw=yaw, pitch=pitch, roll=roll,
-                          face_count=getattr(self, "face_count", 1))
+                          face_count=self.face_count,
+                          other_faces=tuple(others))
 
     # ------------------------------------------------------------------
     def _infer(self, rgb, w, h, ts):
@@ -241,22 +288,59 @@ class FaceTracker:
                 res = self._landmarker.detect_for_video(img, ts)
             else:
                 res = self._landmarker.detect(img)
-            self.face_count = len(res.face_landmarks) if res.face_landmarks else 0
-            if not res.face_landmarks:
+            faces = []
+            mats = []
+            raw_mats = res.facial_transformation_matrixes or []
+            for i, lm in enumerate(res.face_landmarks or []):
+                arr = np.array([[p.x * w, p.y * h] for p in lm], dtype=np.float32)
+                if len(arr) >= 400:
+                    faces.append(arr)
+                    mats.append(raw_mats[i] if i < len(raw_mats) else None)
+            self._all_faces = faces
+            self.face_count = len(faces)
+            if not faces:
+                self._main_matrix = None
                 return None
-            lm = res.face_landmarks[0]
-            return np.array([[p.x * w, p.y * h] for p in lm], dtype=np.float32)
+            best = max(range(len(faces)), key=lambda i: self._bbox_area(faces[i]))
+            self._main_matrix = mats[best]
+            return faces[best]
 
         rgb.flags.writeable = False
         res = self._mesh.process(rgb)
-        self.face_count = len(res.multi_face_landmarks) if res.multi_face_landmarks else 0
-        if not res.multi_face_landmarks:
+        faces = []
+        for face in (res.multi_face_landmarks or []):
+            arr = np.array([[p.x * w, p.y * h] for p in face.landmark],
+                           dtype=np.float32)
+            if len(arr) >= 400:
+                faces.append(arr)
+        self._all_faces = faces
+        self.face_count = len(faces)
+        self._main_matrix = None
+        if not faces:
             return None
-        lm = res.multi_face_landmarks[0].landmark
-        return np.array([[p.x * w, p.y * h] for p in lm], dtype=np.float32)
+        return max(faces, key=self._bbox_area)
+
+    @staticmethod
+    def _bbox_area(pts: np.ndarray) -> float:
+        x1, y1 = pts.min(axis=0)
+        x2, y2 = pts.max(axis=0)
+        return float(max(x2 - x1, 0.0) * max(y2 - y1, 0.0))
 
     # ------------------------------------------------------------------
     def _head_pose(self, pts: np.ndarray):
+        # 优先用 MediaPipe 官方 4x4 姿态矩阵（稳定，不会出现 180° 翻转）
+        mat = getattr(self, "_main_matrix", None)
+        if mat is not None:
+            try:
+                R = np.asarray(mat, dtype=np.float64).reshape(4, 4)[:3, :3]
+                sy = float(np.sqrt(R[2, 1] ** 2 + R[2, 2] ** 2))
+                yaw = float(np.degrees(np.arctan2(-R[2, 0], max(sy, 1e-6))))
+                pitch = float(np.degrees(np.arctan2(R[2, 1], R[2, 2])))
+                roll = float(np.degrees(np.arctan2(R[1, 0], R[0, 0])))
+                return yaw, pitch, roll
+            except Exception:
+                pass
+
         img_pts = np.array([pts[i] for i in _PNP_IDX], dtype=np.float64)
         try:
             ok, rvec, _ = cv2.solvePnP(_MODEL_3D, img_pts, self._cam,
@@ -270,4 +354,9 @@ class FaceTracker:
         pitch = float(np.degrees(np.arctan2(-rmat[2, 0], sy)))
         yaw = float(np.degrees(np.arctan2(rmat[1, 0], rmat[0, 0])))
         roll = float(np.degrees(np.arctan2(rmat[2, 1], rmat[2, 2])))
+        # solvePnP 对正面人脸偶尔给出 ±180° 的等价表示，归一化到 [-90, 90]
+        if yaw > 90.0:
+            yaw -= 180.0
+        elif yaw < -90.0:
+            yaw += 180.0
         return yaw, pitch, roll

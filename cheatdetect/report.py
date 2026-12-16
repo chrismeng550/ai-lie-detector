@@ -34,7 +34,12 @@ def export(result: Dict, out_dir: str) -> Dict[str, str]:
     serializable["states"] = [
         {"time": round(s.t, 2), "risk": round(s.risk, 1),
          "conditions": s.conditions, "face_count": s.face_count,
-         "yaw": round(s.yaw, 1), "pitch": round(s.pitch, 1)}
+         "yaw": round(s.yaw, 1), "pitch": round(s.pitch, 1),
+         "yaw_dev": round(getattr(s, "yaw_dev", 0.0), 1),
+         "pitch_dev": round(getattr(s, "pitch_dev", 0.0), 1),
+         "calibrated": bool(getattr(s, "calibrated", False)),
+         "identity_sim": round(getattr(s, "identity_sim", -1.0), 3),
+         "occluded": bool(getattr(s, "occluded", False))}
         for s in result.get("states", [])
     ]
     serializable["events"] = [e.as_dict() for e in result.get("events", [])]
@@ -43,10 +48,10 @@ def export(result: Dict, out_dir: str) -> Dict[str, str]:
 
     events = result.get("events", [])
     rows = []
-    for e in events[:100]:
+    for e in events[:120]:
         sev = {1: "提示", 2: "预警", 3: "严重"}.get(e.severity, "提示")
         color = {1: "#fbbf24", 2: "#fb923c", 3: "#f87171"}.get(e.severity, "#94a3b8")
-        snap = (f'<a href="{html.escape(os.path.basename(e.snapshot))}">截图</a>'
+        snap = (f'<a href="snapshots/{html.escape(os.path.basename(e.snapshot))}">截图</a>'
                 if e.snapshot else "—")
         rows.append(
             "<tr>"
@@ -62,6 +67,56 @@ def export(result: Dict, out_dir: str) -> Dict[str, str]:
 
     counts = result.get("event_counts", {})
     count_txt = "、".join(f"{html.escape(k)}×{v}" for k, v in counts.items()) or "无"
+
+    # ---------- 异常片段（证据链） ----------
+    incidents = result.get("incidents", []) or []
+    inc_cards = []
+    sev_txt = {1: "提示", 2: "预警", 3: "严重"}
+    sev_col = {1: "#fbbf24", 2: "#fb923c", 3: "#f87171"}
+    for idx, it in enumerate(incidents[:12], 1):
+        thumbs = []
+        for sp in it.get("snapshots", [])[:4]:
+            rel = "snapshots/" + os.path.basename(sp)
+            thumbs.append(
+                f'<a href="{html.escape(rel)}"><img src="{html.escape(rel)}" '
+                f'style="height:84px;border-radius:6px;border:1px solid #1c2733;'
+                f'margin-right:6px" alt="证据截图"></a>')
+        sev = int(it.get("max_severity", 1))
+        inc_cards.append(
+            '<div class="inc">'
+            f'<div class="inc-head"><span style="color:{sev_col.get(sev, "#94a3b8")};font-weight:600">'
+            f'片段 {idx} · {sev_txt.get(sev, "提示")}</span>'
+            f'<span class="muted">{it.get("start", 0):.1f}s – {it.get("end", 0):.1f}s · '
+            f'峰值 {it.get("peak_score", 0):.0f} · {it.get("event_count", 0)} 次事件</span></div>'
+            f'<div class="inc-tags">{html.escape("、".join(it.get("labels", [])))}</div>'
+            f'<div style="margin-top:8px">{"".join(thumbs) or "<span class=muted>无截图</span>"}</div>'
+            '</div>')
+    if not inc_cards:
+        inc_cards.append('<div class="muted">未形成异常片段</div>')
+
+    # ---------- 音轨 / 身份 / 校准摘要 ----------
+    aud = result.get("audio", {}) or {}
+    if aud.get("has_audio"):
+        aud_txt = (f"人声占比 {aud.get('speech_ratio', 0) * 100:.0f}% · "
+                   f"共 {aud.get('speech_seconds', 0):.1f}s · "
+                   f"最长连续 {aud.get('longest_speech', 0):.1f}s")
+        if aud.get("events"):
+            aud_txt += " · 已触发人声预警"
+        else:
+            aud_txt += " · 未达预警阈值"
+    else:
+        aud_txt = "无音轨 / 未检测"
+
+    ident = result.get("identity", {}) or {}
+    if ident.get("enabled"):
+        ident_txt = (f"已核验 · 平均相似度 {ident.get('mean_similarity')} · "
+                     f"最低 {ident.get('min_similarity')} · 阈值 {ident.get('threshold')}")
+    else:
+        ident_txt = "未提供基准照（可选）"
+
+    calib = result.get("calibration", {}) or {}
+    calib_txt = ("已完成个人基线校准" if calib.get("calibrated")
+                 else "视频过短，未完成校准（姿态/视线项已保守处理）")
 
     doc = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -85,6 +140,11 @@ th {{ color:#738294; font-weight:500; }}
 .timeline {{ width:100%; height:150px; }}
 .warn {{ background:#3a2c14; border:1px solid #fbbf24; color:#fde68a;
         padding:12px 16px; border-radius:8px; font-size:13px; }}
+.muted {{ color:#738294; }}
+.inc {{ background:#0d141c; border:1px solid #1c2733; border-radius:8px;
+       padding:12px 14px; margin-bottom:10px; }}
+.inc-head {{ display:flex; justify-content:space-between; gap:10px; font-size:13px; }}
+.inc-tags {{ margin-top:6px; font-size:13px; color:#cbd5e1; }}
 </style></head><body><div class="wrap">
 <h1>考试异常行为分析报告</h1>
 <div class="sub">文件：{html.escape(result.get('file',''))} · 时长 {result.get('duration',0):.1f}s ·
@@ -97,13 +157,24 @@ th {{ color:#738294; font-weight:500; }}
     <div class="kv">段均值<b>{result.get('mean',0):.1f}</b></div>
     <div class="kv">90 分位<b>{result.get('p90',0):.1f}</b></div>
     <div class="kv">事件总数<b>{len(events)}</b></div>
-    <div class="kv">事件分类<b style="font-size:12px">{count_txt}</b></div>
+    <div class="kv">异常片段<b>{len(incidents)}</b></div>
   </div>
+  <div class="grid" style="grid-template-columns:repeat(3,1fr)">
+    <div class="kv">事件分类<b style="font-size:12px">{count_txt}</b></div>
+    <div class="kv">音轨检测<b style="font-size:12px">{html.escape(aud_txt)}</b></div>
+    <div class="kv">身份核验<b style="font-size:12px">{html.escape(ident_txt)}</b></div>
+  </div>
+  <div class="kv" style="margin-top:12px">校准状态：{html.escape(calib_txt)}</div>
 </div>
 
 <div class="card">
   <div class="kv" style="margin-bottom:10px">风险时间线（0~100）</div>
   {_timeline_svg(result.get('states',[]))}
+</div>
+
+<div class="card">
+  <div class="kv" style="margin-bottom:10px">异常片段 · 证据链（按时间顺序，供人工回看）</div>
+  {''.join(inc_cards)}
 </div>
 
 <div class="card">

@@ -16,22 +16,26 @@ OUT = os.path.join(ROOT, "output", "gui_shots")
 
 
 def main():
+    import tkinter as tk
     os.makedirs(OUT, exist_ok=True)
-    app = cheat_gui.App()
-    app.geometry("+60+30")
-    app.lift()
-    app.focus_force()
+    root = tk.Tk()
+    root.title("考试异常行为检测 · 冒烟测试")
+    root.geometry("1240x920+60+30")
+    app = cheat_gui.App(root, standalone=True)
+    app.pack(fill="both", expand=True)
+    root.lift()
+    root.focus_force()
     app.an_video_var.set(VIDEO)
 
     state = {"done": False, "t0": time.time()}
 
     def grab(name):
-        if app.state() == "iconic":
-            app.state("normal")
-        app.lift()
-        app.focus_force()
-        app.update()
-        img = capture(toplevel_hwnd(app))
+        if root.state() == "iconic":
+            root.state("normal")
+        root.lift()
+        root.focus_force()
+        root.update()
+        img = capture(toplevel_hwnd(root))
         path = os.path.join(OUT, name)
         img.save(path)
         print("shot", path, img.size)
@@ -48,7 +52,7 @@ def main():
     app.after(900, lambda: app.nb.select(1))
     app.after(1300, app._start_analysis)
     app.after(1500, tick)
-    app.mainloop()
+    root.mainloop()
     print("done")
 
 

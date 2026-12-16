@@ -31,3 +31,6 @@ desktop.ini
 
 # 日志
 *.log
+
+# 运行时采集的人脸基准特征（含隐私，不提交）
+models/face_refs/
