@@ -14,6 +14,7 @@ python-multipart>=0.0.9
 websockets>=12.0
 tkinterweb>=4.25           # 程序内嵌报告查看器（不跳浏览器）
 sounddevice>=0.4.6         # 回放视频时的声音播放与音量控制
+pymysql>=1.1               # MySQL 数据库存储（监控数据入库/其他模块共享）
 
 # 可选：语音转文字（不装也能用字幕文件）
 #   pip install faster-whisper

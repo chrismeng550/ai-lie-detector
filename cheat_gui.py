@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import queue
 import sys
@@ -43,7 +44,9 @@ def fmt(t: float) -> str:
 
 
 class App(tk.Frame):
-    """考试异常行为检测页面。既可嵌入主程序，也可独立运行（main()）。"""
+    """考试异常行为检测页面。既可嵌入主程序，也可独立运行（main()）。
+    开发者：Mengxc
+    """
 
     def __init__(self, master=None, standalone: bool = False):
         super().__init__(master)
@@ -59,6 +62,8 @@ class App(tk.Frame):
         self.monitor_start = 0.0
         self.last_detect = 0.0
         self.rt_state = None
+        self.rt_samples = []          # 实时监控逐帧样本：{t, risk, conditions}
+        self.live_report = ""         # 停止监控时生成的报告路径
         self.snap_dir = ""
         self._last_frame = None
         self._last_face = None
@@ -79,6 +84,8 @@ class App(tk.Frame):
         self.auto_upload_an_var = tk.BooleanVar(value=False)
         self.endpoint_var = tk.StringVar()
         self.token_var = tk.StringVar()
+        # 考生/考试信息（随监控一并入库，供其他项目模块调用）
+        self.candidate_info: dict = {}
 
         self.upload_cfg = UploadConfig()
         self.uploader = Uploader(self.upload_cfg)
@@ -199,7 +206,12 @@ class App(tk.Frame):
         self.btn_monitor = self._btn(ctl, "开始监控", self._toggle_monitor, primary=True)
         self.btn_monitor.pack(side="left", padx=(0, 8))
         self.btn_record = self._btn(ctl, "开始录像", self._toggle_record)
-        self.btn_record.pack(side="left", padx=(0, 12))
+        self.btn_record.pack(side="left", padx=(0, 8))
+        self.btn_candidate = self._btn(ctl, "考生信息", self._open_candidate_dialog)
+        self.btn_candidate.pack(side="left", padx=(0, 6))
+        self.btn_live_report = self._btn(ctl, "查看报告", self._open_live_report)
+        self.btn_live_report.pack(side="left", padx=(0, 6))
+        self._btn(ctl, "历史记录", self._open_history).pack(side="left", padx=(0, 12))
         tk.Label(ctl, text="分段", bg=BG, fg=MUTED, font=font(9)).pack(side="left")
         ttk.Combobox(ctl, textvariable=self.seg_var,
                      values=("60", "180", "300", "600"), width=6,
@@ -363,6 +375,8 @@ class App(tk.Frame):
         self.monitoring = True
         self.monitor_start = time.time()
         self.last_detect = 0.0
+        self.rt_samples = []          # 每次监控重新采集
+        self.live_report = ""
         self.snap_dir = os.path.join(ROOT, "output", "cheat_live",
                                      time.strftime("%Y%m%d_%H%M%S"), "snapshots")
         os.makedirs(self.snap_dir, exist_ok=True)
@@ -373,7 +387,7 @@ class App(tk.Frame):
         self.btn_monitor.configure(text="停止监控", bg="#3a1a1a")
         self.lb_alert.configure(text="暂无预警", fg="#8fa0b4")
 
-    def _stop_monitor(self):
+    def _stop_monitor(self, gen_report=True):
         self.monitoring = False
         self._last_frame = None
         self._last_face = None
@@ -385,6 +399,426 @@ class App(tk.Frame):
             self.tracker = None
         self.lb_rt_status.configure(text="状态：已停止", fg=MUTED)
         self.btn_monitor.configure(text="开始监控", bg=CYAN)
+        if gen_report:
+            self._generate_live_report()
+
+    def _generate_live_report(self):
+        """停止监控时：汇总本次采集的数据，生成并打开违规统计报告。"""
+        if not self.rt_samples:
+            return
+        try:
+            from cheatdetect.report import export_live
+            duration = self.rt_samples[-1]["t"] if self.rt_samples else 0.0
+            events = [e.as_dict() for e in (self.engine.events if self.engine else [])]
+            summary = {
+                "source": "live_monitor",
+                "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "duration": round(duration, 2),
+                "samples": self.rt_samples,
+                "events": events,
+                "face_enrolled": self.live_ref_desc is not None,
+                "disclaimer": "异常行为风险线索，非作弊结论。",
+            }
+            # 考生/考试信息一并写入报告与 result.json
+            summary.update(self.candidate_info)
+            out_dir = os.path.join(ROOT, "output", "cheat_live",
+                                   time.strftime("%Y%m%d_%H%M%S") + "_report")
+            files = export_live(summary, out_dir)
+            self.live_report = files["html"]
+
+            # 所有数据写入数据库（断网则落本地队列，恢复后自动补传）
+            db_msg = self._save_to_db(summary, files, out_dir)
+            self.lb_rt_status.configure(
+                text=f"状态：已停止 · 报告：{os.path.basename(self.live_report)} · {db_msg}",
+                fg=MUTED)
+            self._open_live_report()
+        except Exception as e:
+            self.lb_rt_status.configure(text=f"报告生成失败：{str(e)[:40]}", fg=RED)
+
+    def _save_to_db(self, summary, files, out_dir):
+        """把本次监控数据入库；返回给界面显示的状态文案。"""
+        try:
+            from cheatdetect import db
+            from cheatdetect.report import export_live  # noqa: F401  (确保 stats 已生成)
+            risks = [s["risk"] for s in summary["samples"]]
+            stats = []
+            # 复用报告里算好的 stats（避免重复实现统计口径）
+            rj = os.path.join(out_dir, "result.json")
+            if os.path.isfile(rj):
+                with open(rj, encoding="utf-8") as f:
+                    saved = json.load(f)
+                stats = saved.get("stats", [])
+            payload = {
+                "session_no": time.strftime("%Y%m%d%H%M%S") + "_" + os.path.basename(out_dir),
+                "source": "live_monitor",
+                "started_at": time.strftime("%Y-%m-%d %H:%M:%S",
+                                            time.localtime(self.monitor_start)),
+                "ended_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "duration": summary["duration"],
+                "face_enrolled": summary["face_enrolled"],
+                "max_risk": max(risks) if risks else 0,
+                "mean_risk": sum(risks) / len(risks) if risks else 0,
+                "violation_seconds": 0,
+                "events": summary["events"],
+                "stats": stats,
+                "samples": summary["samples"],
+                "report_html": files["html"],
+                "result_json": files["json"],
+            }
+            # 合并考生/考试信息（在表单里填的字段随监控入库）
+            payload.update(self.candidate_info)
+            # violation_seconds 直接取报告算好的值
+            if os.path.isfile(rj):
+                with open(rj, encoding="utf-8") as f:
+                    payload["violation_seconds"] = json.load(f).get("violation_seconds", 0)
+            if payload["violation_seconds"] is None:
+                payload["violation_seconds"] = 0
+            res = db.save_session(payload)
+            if res.get("ok"):
+                return "已入库"
+            if res.get("mode") == "queued":
+                return f"断网已缓存(补传{db.pending_count()}条)"
+            if res.get("mode") == "disabled":
+                return "未启用数据库"
+            return "入库失败"
+        except Exception:
+            return "入库异常"
+
+    def _open_live_report(self):
+        if not self.live_report or not os.path.isfile(self.live_report):
+            messagebox.showinfo("提示", "还没有监控报告，请先开始并停止一次监控")
+            return
+        from liedetector.report_view import open_report
+        open_report(self.live_report, "实时监控 · 违规统计报告", self)
+
+    def _scan_history(self):
+        """历史记录：优先从数据库读取；不可用时回退到本地文件扫描。"""
+        records = self._scan_history_db()
+        if records:
+            return records
+        return self._scan_history_files()
+
+    def _scan_history_db(self):
+        """从 MySQL 读取历史会话。"""
+        try:
+            from cheatdetect import db
+            rows = db.list_sessions(limit=200)
+        except Exception:
+            return []
+        records = []
+        for row in rows:
+            try:
+                report_html = ""
+                if row.get("report_html") and os.path.isfile(row["report_html"]):
+                    report_html = row["report_html"]
+                started = row.get("started_at")
+                created = started.strftime("%Y-%m-%d %H:%M:%S") if hasattr(started, "strftime") else str(started or "")
+                rec = {
+                    "dir": "", "html": report_html,
+                    "created": created,
+                    "duration": float(row.get("duration_sec") or 0),
+                    "violation": float(row.get("violation_sec") or 0),
+                    "events": int(row.get("event_count") or 0),
+                    "types": int(row.get("violation_types") or 0),
+                    "max_risk": float(row.get("max_risk") or 0),
+                    "enrolled": bool(row.get("face_enrolled")),
+                    "db_id": row.get("id"),
+                }
+                # 考生/考试信息（用于列表展示与详情）
+                for key, _label in self.CANDIDATE_FIELDS:
+                    rec[key] = row.get(key, "") or ""
+                rec["consent_confirmed"] = bool(row.get("consent_confirmed"))
+                records.append(rec)
+            except Exception:
+                continue
+        return records
+
+    def _scan_history_files(self):
+        """回退：扫描 output/cheat_live 下所有已生成的监控报告。"""
+        records = []
+        root_dir = os.path.join(ROOT, "output", "cheat_live")
+        if not os.path.isdir(root_dir):
+            return records
+        for name in os.listdir(root_dir):
+            d = os.path.join(root_dir, name)
+            rj, rh = os.path.join(d, "result.json"), os.path.join(d, "report.html")
+            if not (os.path.isfile(rj) and os.path.isfile(rh)):
+                continue
+            try:
+                with open(rj, encoding="utf-8") as f:
+                    data = json.load(f)
+                if data.get("source") != "live_monitor":
+                    continue
+                rec = {
+                    "dir": d, "html": rh,
+                    "created": data.get("created_at", name),
+                    "duration": float(data.get("duration", 0.0)),
+                    "violation": float(data.get("violation_seconds", 0.0)),
+                    "events": len(data.get("events", [])),
+                    "types": len(data.get("stats", [])),
+                    "max_risk": float(data.get("max_risk", 0.0)),
+                    "enrolled": bool(data.get("face_enrolled")),
+                }
+                for key, _label in self.CANDIDATE_FIELDS:
+                    rec[key] = data.get(key, "") or ""
+                rec["consent_confirmed"] = bool(data.get("consent_confirmed"))
+                records.append(rec)
+            except Exception:
+                continue
+        records.sort(key=lambda r: r["created"], reverse=True)
+        return records
+
+    def _open_history(self):
+        """历史记录：列出每个考生的考试信息与监控结果，双击看详情。"""
+        records = self._scan_history()
+        if not records:
+            messagebox.showinfo("提示", "暂无历史监控记录，请先开始并停止一次监控")
+            return
+        try:
+            from cheatdetect import db
+            db_ok = db.available()
+            queued = db.pending_count()
+        except Exception:
+            db_ok, queued = False, 0
+        source_txt = ("数据源：MySQL 数据库" if db_ok else "数据源：本地文件（数据库不可用）")
+        if queued:
+            source_txt += f" · 待补传 {queued} 条"
+        win = tk.Toplevel(self)
+        win.title("历史监控记录")
+        win.geometry("1240x560")
+        win.configure(bg=BG)
+        win.transient(self.winfo_toplevel())
+        tk.Label(win, text="历史监控记录（双击查看考生详情，含考试信息与违规统计）",
+                 bg=BG, fg=TEXT, font=font(12, True)).pack(fill="x", padx=16, pady=(14, 4))
+        tk.Label(win, text=source_txt, bg=BG, fg=GREEN if db_ok else "#fbbf24",
+                 font=font(9)).pack(fill="x", padx=16, pady=(0, 4))
+
+        # 搜索框
+        searchbar = tk.Frame(win, bg=BG)
+        searchbar.pack(fill="x", padx=16, pady=(0, 6))
+        tk.Label(searchbar, text="搜索", bg=BG, fg=MUTED, font=font(9)).pack(side="left")
+        search_var = tk.StringVar()
+        tk.Entry(searchbar, textvariable=search_var, bg=PANEL, fg=TEXT, relief="flat",
+                 font=font(9), insertbackground=TEXT, width=30).pack(side="left", padx=(6, 4), ipady=3)
+
+        frame = tk.Frame(win, bg=PANEL)
+        frame.pack(fill="both", expand=True, padx=16, pady=4)
+        cols = ("time", "name", "user_no", "ward", "hospital", "exam", "paper",
+                "duration", "violation", "events", "types", "risk")
+        headers = (("time", "监控时间", 140), ("name", "姓名", 70),
+                   ("user_no", "工号", 90), ("ward", "病区", 120),
+                   ("hospital", "医院", 120), ("exam", "考试名称", 130),
+                   ("paper", "试卷", 110), ("duration", "时长", 70),
+                   ("violation", "违规时长", 80), ("events", "事件", 55),
+                   ("types", "类型", 55), ("risk", "风险", 60))
+        tree = ttk.Treeview(frame, columns=cols, show="headings", height=16)
+        for key, title, w in headers:
+            tree.heading(key, text=title)
+            tree.column(key, width=w, anchor="w" if key in ("name", "ward", "hospital", "exam", "paper") else "center")
+        sb = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=sb.set)
+        tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        tree.tag_configure("high", foreground=RED)
+
+        def row_values(r):
+            return (r["created"], r.get("user_name", ""), r.get("user_no", ""),
+                    r.get("ward_name", ""), r.get("hospital_name", ""),
+                    r.get("exam_name", ""), r.get("paper_name", "") or r.get("paper_id", ""),
+                    f"{r['duration']:.1f}s", f"{r['violation']:.1f}s",
+                    r["events"], r["types"], f"{r['max_risk']:.0f}")
+
+        indices = list(range(len(records)))  # 显示行 -> records 索引
+
+        def refresh():
+            tree.delete(*tree.get_children())
+            indices.clear()
+            kw = search_var.get().strip().lower()
+            for i, r in enumerate(records):
+                hay = " ".join(str(r.get(k, "")) for k in
+                               ("user_name", "user_no", "ward_name", "dept_name",
+                                "hospital_name", "exam_name", "paper_name")).lower()
+                if kw and kw not in hay:
+                    continue
+                tree.insert("", "end", iid=str(len(indices)), values=row_values(r),
+                            tags=("high",) if r["max_risk"] >= 70 else ())
+                indices.append(i)
+
+        def selected_rec():
+            sel = tree.selection()
+            if not sel:
+                return None
+            return records[indices[int(tree.index(sel[0]))]]
+
+        def open_detail(event=None):
+            rec = selected_rec()
+            if rec:
+                self._show_candidate_detail(rec)
+
+        def open_report():
+            rec = selected_rec()
+            if not rec:
+                return
+            if not rec.get("html") or not os.path.isfile(rec["html"]):
+                messagebox.showinfo("提示", "该条记录没有可打开的本地报告文件（数据仍在数据库中）",
+                                    parent=win)
+                return
+            from liedetector.report_view import open_report
+            open_report(rec["html"], f"监控报告 · {rec.get('user_name','')} · {rec['created']}", self)
+
+        search_var.trace_add("write", lambda *a: refresh())
+        tree.bind("<Double-1>", open_detail)
+        refresh()
+
+        btnbar = tk.Frame(win, bg=BG)
+        btnbar.pack(fill="x", padx=16, pady=(8, 14))
+        self._btn(btnbar, "查看详情", open_detail, primary=True).pack(side="right")
+        self._btn(btnbar, "打开报告", open_report).pack(side="right", padx=(0, 8))
+        self._btn(btnbar, "关闭", win.destroy).pack(side="right", padx=(0, 8))
+
+    def _show_candidate_detail(self, rec):
+        """弹窗显示某次监控的完整考生信息、考试信息与违规摘要。"""
+        win = tk.Toplevel(self)
+        win.title("考生详情")
+        win.geometry("720x680")
+        win.configure(bg=BG)
+        win.transient(self.winfo_toplevel())
+
+        who = rec.get("user_name") or rec.get("user_no") or "未知考生"
+        tk.Label(win, text=f"考生详情 · {who}", bg=BG, fg=TEXT,
+                 font=font(13, True)).pack(fill="x", padx=18, pady=(16, 4))
+        tk.Label(win, text=f"监控时间：{rec['created']}", bg=BG, fg=MUTED,
+                 font=font(9)).pack(fill="x", padx=18, pady=(0, 10))
+
+        canvas = tk.Canvas(win, bg=BG, highlightthickness=0)
+        sb = ttk.Scrollbar(win, orient="vertical", command=canvas.yview)
+        body = tk.Frame(canvas, bg=BG)
+        body.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=body, anchor="nw")
+        canvas.configure(yscrollcommand=sb.set)
+        canvas.pack(side="left", fill="both", expand=True, padx=(18, 0), pady=4)
+        sb.pack(side="right", fill="y", pady=4)
+
+        def section(parent, title, fields):
+            tk.Label(parent, text=title, bg=BG, fg=CYAN,
+                     font=font(11, True)).pack(fill="x", pady=(10, 6))
+            for label, key in fields:
+                value = rec.get(key, "")
+                if key == "consent_confirmed":
+                    value = "已确认" if value else "未确认"
+                if value in (None, "", 0) and key != "consent_confirmed":
+                    value = "—"
+                row = tk.Frame(parent, bg=BG)
+                row.pack(fill="x", pady=2)
+                tk.Label(row, text=label, bg=BG, fg=MUTED, font=font(9),
+                         width=16, anchor="w").pack(side="left")
+                tk.Label(row, text=str(value), bg=BG, fg=TEXT, font=font(9),
+                         anchor="w", wraplength=480, justify="left").pack(side="left")
+
+        section(body, "个人信息", [
+            ("姓名", "user_name"), ("工号", "user_no"), ("用户ID", "user_id"),
+            ("医院", "hospital_name"), ("科室", "dept_name"),
+            ("病区", "ward_name"), ("病区ID", "ward_id"),
+            ("职称", "job_title"), ("岗位/角色", "role"),
+        ])
+        section(body, "考试信息", [
+            ("考试名称", "exam_name"), ("试卷名称", "paper_name"),
+            ("试卷ID", "paper_id"), ("考试类型", "exam_type"),
+            ("考试批次", "exam_batch"), ("第几次参考", "attempt_no"),
+            ("监考人", "invigilator_name"), ("设备编号", "device_no"),
+            ("设备IP", "device_ip"), ("告知同意", "consent_confirmed"),
+        ])
+        section(body, "监控结果", [
+            ("总时长", "duration"), ("违规时长", "violation"),
+            ("事件数", "events"), ("违规类型数", "types"),
+            ("最高风险", "max_risk"), ("身份核验", "enrolled"),
+        ])
+        # 修正显示单位
+        # duration/violation 已在 rec 中是数值，这里补单位说明
+
+        def open_report():
+            if not rec.get("html") or not os.path.isfile(rec["html"]):
+                messagebox.showinfo("提示", "该条记录没有可打开的本地报告文件（数据仍在数据库中）",
+                                    parent=win)
+                return
+            from liedetector.report_view import open_report
+            open_report(rec["html"], f"监控报告 · {who} · {rec['created']}", self)
+
+        bar = tk.Frame(win, bg=BG)
+        bar.pack(fill="x", padx=18, pady=(4, 16))
+        self._btn(bar, "打开完整报告", open_report, primary=True).pack(side="right")
+        self._btn(bar, "关闭", win.destroy).pack(side="right", padx=(0, 8))
+
+    # 考生/考试信息录入（字段与数据库 exam_session 表一一对应）
+    CANDIDATE_FIELDS = (
+        ("user_id", "用户ID"), ("user_no", "工号"), ("user_name", "姓名"),
+        ("hospital_id", "医院ID"), ("hospital_name", "医院名称"),
+        ("dept_id", "科室ID"), ("dept_name", "科室名称"),
+        ("ward_id", "病区ID"), ("ward_name", "病区名称"),
+        ("job_title", "职称"), ("role", "岗位/角色"),
+        ("paper_id", "试卷ID"), ("paper_name", "试卷名称"),
+        ("exam_name", "考试名称"), ("exam_type", "考试类型(正式/补考/练习)"),
+        ("exam_batch", "考试批次"), ("attempt_no", "第几次参考"),
+        ("invigilator_id", "监考人ID"), ("invigilator_name", "监考人姓名"),
+        ("device_no", "设备编号"), ("device_ip", "设备IP"),
+        ("exam_id", "外部考试ID"), ("candidate_id", "考生ID"),
+    )
+
+    def _open_candidate_dialog(self):
+        """弹出表单录入考生/考试信息，保存后随监控一起入库。"""
+        win = tk.Toplevel(self)
+        win.title("考生与考试信息")
+        win.geometry("620x640")
+        win.configure(bg=BG)
+        win.transient(self.winfo_toplevel())
+        tk.Label(win, text="考生与考试信息（填写后随监控入库，供其他模块调用）",
+                 bg=BG, fg=TEXT, font=font(12, True)).pack(fill="x", padx=16, pady=(14, 6))
+
+        canvas = tk.Canvas(win, bg=BG, highlightthickness=0)
+        sb = ttk.Scrollbar(win, orient="vertical", command=canvas.yview)
+        form = tk.Frame(canvas, bg=BG)
+        form.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=form, anchor="nw")
+        canvas.configure(yscrollcommand=sb.set)
+        canvas.pack(side="left", fill="both", expand=True, padx=(16, 0), pady=4)
+        sb.pack(side="right", fill="y", pady=4)
+
+        entries = {}
+        for i, (key, label) in enumerate(self.CANDIDATE_FIELDS):
+            tk.Label(form, text=label, bg=BG, fg=MUTED, font=font(9),
+                     width=22, anchor="w").grid(row=i, column=0, sticky="w", pady=3)
+            var = tk.StringVar(value=str(self.candidate_info.get(key, "")))
+            tk.Entry(form, textvariable=var, bg=PANEL, fg=TEXT, relief="flat",
+                     font=font(9), insertbackground=TEXT, width=34).grid(
+                row=i, column=1, sticky="w", pady=3, ipady=3)
+            entries[key] = var
+
+        consent_var = tk.BooleanVar(value=bool(self.candidate_info.get("consent_confirmed", False)))
+        tk.Checkbutton(form, text="考生已签名确认告知同意", variable=consent_var,
+                       bg=BG, fg="#9fb0c2", activebackground=BG,
+                       selectcolor="#1b2531", highlightthickness=0, bd=0,
+                       font=font(9)).grid(row=len(self.CANDIDATE_FIELDS), column=1,
+                                         sticky="w", pady=(8, 4))
+
+        def save():
+            info = {k: v.get().strip() for k, v in entries.items()}
+            info = {k: v for k, v in info.items() if v}          # 空值不入库
+            info["consent_confirmed"] = bool(consent_var.get())
+            if info.get("attempt_no"):
+                try:
+                    info["attempt_no"] = int(info["attempt_no"])
+                except ValueError:
+                    messagebox.showerror("输入错误", "第几次参考必须是数字", parent=win)
+                    return
+            self.candidate_info = info
+            self.btn_candidate.configure(text="考生信息 ✓", bg="#123a2a")
+            messagebox.showinfo("已保存", "考生与考试信息已保存，将随本次及后续监控入库", parent=win)
+            win.destroy()
+
+        bar = tk.Frame(win, bg=BG)
+        bar.pack(fill="x", padx=16, pady=(4, 14))
+        self._btn(bar, "保存", save, primary=True).pack(side="right")
+        self._btn(bar, "取消", win.destroy).pack(side="right", padx=(0, 8))
 
     def _toggle_record(self):
         if not self.recording:
@@ -468,6 +902,12 @@ class App(tk.Frame):
                         self._last_face = face
                         st, events = self.engine.update(t, face, frame)
                         self.rt_state = st
+                        # 采集样本用于停止时生成违规统计报告
+                        self.rt_samples.append({
+                            "t": round(t, 3),
+                            "risk": float(st.risk),
+                            "conditions": list(st.conditions),
+                        })
                         self.rt_gauge.set(st.risk, level_of(st.risk))
                         cal = ("已校准" if st.calibrated
                                else f"基线校准 {st.calib_progress * 100:.0f}%")
@@ -501,11 +941,16 @@ class App(tk.Frame):
         top = max(events, key=lambda e: e.severity)
         if top.severity >= 2:
             self.lb_alert.configure(text=f"预警：{top.label}  @{top.t:.1f}s", fg=RED)
-            if self.auto_alert_var.get():
+            # 预警/严重事件一律截图留证（报告里要点开查看，与是否上报无关）
+            snap = ""
+            try:
                 snap = os.path.join(self.snap_dir,
                                     f"{top.t:06.1f}_{top.code}.jpg".replace(".", "_", 1))
                 cv2.imwrite(snap, frame)
                 top.snapshot = snap
+            except Exception:
+                snap = ""
+            if self.auto_alert_var.get():
                 payload = {
                     "source": "live_monitor",
                     "time": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -658,7 +1103,7 @@ class App(tk.Frame):
         """释放摄像头/录像资源；是否销毁窗口交给主程序决定。"""
         if self.recording and self.recorder:
             self.recorder.stop()
-        self._stop_monitor()
+        self._stop_monitor(gen_report=False)
         if self.standalone:
             self.master.destroy()
 

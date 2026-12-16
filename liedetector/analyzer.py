@@ -23,6 +23,7 @@ _FEATURE_KEYS = ["ear", "mar", "brow_raise", "brow_furrow", "mouth_width",
 
 @dataclass
 class AnalysisResult:
+    """开发者：Mengxc"""
     meta: Dict = field(default_factory=dict)
     series: List[Dict] = field(default_factory=list)
     summary: Dict = field(default_factory=dict)

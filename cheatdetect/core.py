@@ -38,7 +38,9 @@ except ImportError:  # 允许作为顶层包导入
 # ---------------- 配置 ----------------
 @dataclass
 class CheatConfig:
-    """阈值都可改；默认值偏保守，宁可少报也不要乱报。"""
+    """阈值都可改；默认值偏保守，宁可少报也不要乱报。
+    开发者：Mengxc
+    """
 
     target_fps: int = 15                # 录像分析目标帧率（实时预览另算）
     face_lost_sec: float = 1.5          # 人脸消失超过该时长才报离席
@@ -130,6 +132,7 @@ EXTERNAL_SIGNALS: Dict[str, Tuple[str, int, float]] = {
 # ---------------- 数据结构 ----------------
 @dataclass
 class Event:
+    """开发者：Mengxc"""
     t: float
     code: str
     label: str
@@ -152,6 +155,7 @@ class Event:
 
 @dataclass
 class FrameState:
+    """开发者：Mengxc"""
     t: float
     risk: float
     face_ok: bool
@@ -225,7 +229,9 @@ def _frame_is_occluded(frame: np.ndarray, cfg: CheatConfig) -> bool:
 
 # ---------------- 风险引擎 ----------------
 class RiskEngine:
-    """逐帧累积状态，产生风险分和事件。"""
+    """逐帧累积状态，产生风险分和事件。
+    开发者：Mengxc
+    """
 
     def __init__(self, cfg: Optional[CheatConfig] = None,
                  reference: Optional[np.ndarray] = None):

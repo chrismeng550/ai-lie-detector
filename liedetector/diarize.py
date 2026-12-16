@@ -21,6 +21,7 @@ from .prosody import _f0_autocorr, _frame_signal
 
 @dataclass
 class Turn:
+    """开发者：Mengxc"""
     start: float
     end: float
     speaker: str          # SPEAKER_00 / 01 / ...

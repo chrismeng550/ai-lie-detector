@@ -10,6 +10,7 @@ from typing import Dict
 
 @dataclass
 class Config:
+    """开发者：Mengxc"""
     # ---------- 采集 / 输入 ----------
     target_fps: int = 30              # 分析帧率上限（超过则跳帧）
     calib_seconds: float = 12.0       # 基线校准时长（这段时间的均值当作"此人放松状态"）

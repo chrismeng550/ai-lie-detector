@@ -74,7 +74,9 @@ def _ok(v) -> bool:
 
 # ======================================================================
 class Gauge(tk.Canvas):
-    """带指针的圆弧仪表，0~100。"""
+    """带指针的圆弧仪表，0~100。
+    开发者：Mengxc
+    """
 
     def __init__(self, master, width: int = 300, height: int = 236,
                  title: str = "综合可疑度", **kw):
@@ -167,7 +169,9 @@ class Gauge(tk.Canvas):
 
 # ======================================================================
 class ChannelCard(tk.Frame):
-    """单通道卡片：标题 + 权重 + 当前值 + LED 条 + 全程曲线。"""
+    """单通道卡片：标题 + 权重 + 当前值 + LED 条 + 全程曲线。
+    开发者：Mengxc
+    """
 
     def __init__(self, master, title: str, weight: str, accent: str,
                  width: int = 252, height: int = 236):
@@ -279,7 +283,9 @@ class ChannelCard(tk.Frame):
 
 # ======================================================================
 class Scrubber(tk.Canvas):
-    """时间轴：每个窗口一个色块，可点击/拖动跳转。"""
+    """时间轴：每个窗口一个色块，可点击/拖动跳转。
+    开发者：Mengxc
+    """
 
     def __init__(self, master, height: int = 38,
                  on_seek: Optional[Callable[[float], None]] = None):

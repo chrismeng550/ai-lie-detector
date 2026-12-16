@@ -16,6 +16,7 @@ from typing import Dict, Optional
 
 @dataclass
 class UploadConfig:
+    """开发者：Mengxc"""
     mode: str = "local"                 # local | http
     local_dir: str = "output/cheat_upload"
     endpoint: str = ""                  # HTTP 接收地址，例如 http://127.0.0.1:8000/api
@@ -25,6 +26,7 @@ class UploadConfig:
 
 
 class Uploader:
+    """开发者：Mengxc"""
     def __init__(self, cfg: Optional[UploadConfig] = None):
         self.cfg = cfg or UploadConfig()
         os.makedirs(self.cfg.local_dir, exist_ok=True)

@@ -66,6 +66,7 @@ def score_color(score: float) -> Tuple[int, int, int]:
 
 
 class Overlay:
+    """开发者：Mengxc"""
     def __init__(self, draw_landmarks: bool = True):
         self.draw_landmarks = draw_landmarks
         self._fonts: Dict[int, object] = {}

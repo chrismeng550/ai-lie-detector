@@ -104,6 +104,7 @@ def quiet_stderr(enabled: bool = True):
 
 
 class Stage:
+    """开发者：Mengxc"""
     def __init__(self, key: str, title: str, hint: str = ""):
         self.key = key
         self.title = title
@@ -124,6 +125,7 @@ class Stage:
 
 
 class Panel:
+    """开发者：Mengxc"""
     def __init__(self, stages: List[Stage], title: str = "多模态陈述可信度分析",
                  enabled: bool = True):
         self.stages = stages

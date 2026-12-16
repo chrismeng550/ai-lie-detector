@@ -11,7 +11,9 @@ import numpy as np
 
 
 class CameraStream:
-    """后台线程持续读摄像头，主线程只读最新一帧。"""
+    """后台线程持续读摄像头，主线程只读最新一帧。
+    开发者：Mengxc
+    """
 
     def __init__(self, index: int = 0, width: int = 1280, height: int = 720, fps: int = 25):
         self.index = int(index)
@@ -79,7 +81,9 @@ class CameraStream:
 
 
 class SegmentRecorder:
-    """按固定时长自动切段录像，避免单个文件无限变大。"""
+    """按固定时长自动切段录像，避免单个文件无限变大。
+    开发者：Mengxc
+    """
 
     def __init__(self, out_dir: str, segment_sec: int = 300,
                  fps: int = 25, size: Optional[tuple] = None):

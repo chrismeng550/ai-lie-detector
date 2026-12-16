@@ -77,6 +77,7 @@ def _f0_autocorr(frame: np.ndarray, sr: int,
 
 @dataclass
 class Prosody:
+    """开发者：Mengxc"""
     duration: float
     hop: float
     times: np.ndarray

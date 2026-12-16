@@ -46,7 +46,9 @@ PRIOR = {
 
 
 class SignalState:
-    """把逐帧原始量整理成用于融合的稳定特征。"""
+    """把逐帧原始量整理成用于融合的稳定特征。
+    开发者：Mengxc
+    """
 
     def __init__(self, fps_hint: float = 30.0):
         self.fps = fps_hint
@@ -142,7 +144,9 @@ class SignalState:
 
 
 class StressFusion:
-    """个人基线 + 加权 z-score 融合。"""
+    """个人基线 + 加权 z-score 融合。
+    开发者：Mengxc
+    """
 
     def __init__(self, cfg: Config, fps_hint: float = 30.0):
         self.cfg = cfg

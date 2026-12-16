@@ -22,6 +22,7 @@ from .subtitle import Cue
 
 @dataclass
 class SpeakerResult:
+    """开发者：Mengxc"""
     turns: list = field(default_factory=list)          # List[diarize.Turn]
     face_talks: list = field(default_factory=list)      # List[lipmotion.FaceTrack] 汇总
     speaker_faces: Dict[str, str] = field(default_factory=dict)

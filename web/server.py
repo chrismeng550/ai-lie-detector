@@ -146,6 +146,7 @@ def _session_or_404(sid: str) -> dict:
 # 数据模型
 # ======================================================================
 class SessionIn(BaseModel):
+    """开发者：Mengxc"""
     exam_id: str
     candidate_id: str
     mode: str = Field("live", description="live / upload / hybrid")
@@ -153,6 +154,7 @@ class SessionIn(BaseModel):
 
 
 class ConsentIn(BaseModel):
+    """开发者：Mengxc"""
     camera: bool = False
     microphone: bool = False
     storage: bool = False
@@ -160,6 +162,7 @@ class ConsentIn(BaseModel):
 
 
 class AnalyzeIn(BaseModel):
+    """开发者：Mengxc"""
     session_id: str
     video_id: str = ""
     auto_upload: bool = False
@@ -167,6 +170,7 @@ class AnalyzeIn(BaseModel):
 
 
 class AlertIn(BaseModel):
+    """开发者：Mengxc"""
     session_id: str
     event: dict
     risk: float = 0.0
@@ -174,6 +178,7 @@ class AlertIn(BaseModel):
 
 
 class SignalIn(BaseModel):
+    """开发者：Mengxc"""
     code: str = Field(..., description="tab_hidden / fullscreen_exit / window_blur / devtools_open / copy_paste / multi_screen")
     detail: str = ""
     risk: float = 0.0

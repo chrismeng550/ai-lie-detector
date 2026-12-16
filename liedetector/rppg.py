@@ -38,7 +38,9 @@ def _pos(rgb: np.ndarray, fs: float, L: int = 32) -> np.ndarray:
 
 
 class RPPGEstimator:
-    """滑动窗口心率估计器。"""
+    """滑动窗口心率估计器。
+    开发者：Mengxc
+    """
 
     def __init__(self, fs_hint: float = 30.0, window_sec: float = 8.0,
                  hr_min: float = 42.0, hr_max: float = 210.0,

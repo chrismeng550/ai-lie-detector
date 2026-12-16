@@ -83,6 +83,7 @@ def analyze_text(text: str) -> Dict[str, float]:
 
 @dataclass
 class TextScore:
+    """开发者：Mengxc"""
     score: float
     raw: float
     contrib: Dict[str, float] = field(default_factory=dict)

@@ -107,6 +107,7 @@ def _prosody_scores(windows_feats: List[Dict[str, float]]):
 
 @dataclass
 class Window:
+    """开发者：Mengxc"""
     t0: float
     t1: float
     visual: Optional[float] = None
@@ -129,6 +130,7 @@ class Window:
 
 @dataclass
 class StatementResult:
+    """开发者：Mengxc"""
     windows: List[Window]
     overall: float
     level: str

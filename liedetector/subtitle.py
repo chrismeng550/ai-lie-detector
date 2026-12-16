@@ -15,6 +15,7 @@ _TS = re.compile(
 
 @dataclass
 class Cue:
+    """开发者：Mengxc"""
     start: float
     end: float
     text: str

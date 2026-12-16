@@ -19,6 +19,7 @@ TARGET_SR = 44100
 
 
 class Player:
+    """开发者：Mengxc"""
     def __init__(self):
         self._lock = threading.Lock()
         self._data: np.ndarray | None = None

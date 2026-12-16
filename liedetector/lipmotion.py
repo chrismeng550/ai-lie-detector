@@ -49,7 +49,9 @@ def mouth_aspect(pts: np.ndarray) -> float:
 
 @dataclass
 class FaceTrack:
-    """一张脸的跟踪状态，用画面 x 中心作为稳定 ID 的近似。"""
+    """一张脸的跟踪状态，用画面 x 中心作为稳定 ID 的近似。
+    开发者：Mengxc
+    """
     track_id: int
     center_x: float
     x_norm: float                      # 0=画面左, 1=画面右
@@ -58,7 +60,9 @@ class FaceTrack:
 
 
 class LipMotionTracker:
-    """跨帧跟踪多张脸的嘴动，判定每张脸是否在说话。"""
+    """跨帧跟踪多张脸的嘴动，判定每张脸是否在说话。
+    开发者：Mengxc
+    """
 
     def __init__(self, open_threshold: float = 0.045,
                  history: int = 45, max_faces: int = 6):

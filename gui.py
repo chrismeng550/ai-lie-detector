@@ -41,7 +41,9 @@ def fmt_time(t: float) -> str:
 
 
 class VolumeSlider(tk.Canvas):
-    """音量滑块（0~100），深色风格，支持点击与拖动。"""
+    """音量滑块（0~100），深色风格，支持点击与拖动。
+    开发者：Mengxc
+    """
 
     def __init__(self, master, value: float = 80, on_change=None,
                  width: int = 108, height: int = 22):
@@ -95,7 +97,9 @@ class VolumeSlider(tk.Canvas):
 
 
 class App(tk.Frame):
-    """陈述分析页面。既可嵌入主程序，也可独立运行（main()）。"""
+    """陈述分析页面。既可嵌入主程序，也可独立运行（main()）。
+    开发者：Mengxc
+    """
 
     # ------------------------------------------------------------------
     def __init__(self, master=None, standalone: bool = False):

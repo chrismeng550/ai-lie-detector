@@ -41,6 +41,7 @@ _PNP_IDX = [1, 152, 33, 263, 61, 291]
 
 @dataclass
 class FaceResult:
+    """开发者：Mengxc"""
     landmarks: np.ndarray          # (N, 2) 像素坐标
     bbox: tuple                    # (x1, y1, x2, y2)
     yaw: float                     # 左右转头，度
@@ -80,7 +81,9 @@ def ensure_model(path: str, quiet: bool = False) -> str:
 
 # ----------------------------------------------------------------------
 class FaceTracker:
-    """封装 MediaPipe，对外只暴露像素坐标与姿态角。"""
+    """封装 MediaPipe，对外只暴露像素坐标与姿态角。
+    开发者：Mengxc
+    """
 
     def __init__(self,
                  model_path: Optional[str] = None,

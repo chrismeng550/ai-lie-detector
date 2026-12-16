@@ -29,7 +29,9 @@ PY = os.path.join(ROOT, ".venv", "Scripts", "python.exe")
 
 
 class ToolsPage(tk.Frame):
-    """工具页：Web 服务 / GitHub 同步 / 依赖安装。"""
+    """工具页：Web 服务 / GitHub 同步 / 依赖安装。
+    开发者：Mengxc
+    """
 
     def __init__(self, master=None):
         super().__init__(master, bg=BG)
@@ -149,6 +151,7 @@ class ToolsPage(tk.Frame):
 
 
 class MainApp(tk.Tk):
+    """开发者：Mengxc"""
     def __init__(self):
         super().__init__()
         self.title("AI 检测系统")
