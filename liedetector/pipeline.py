@@ -12,7 +12,8 @@ import os
 import time
 from typing import Callable, Dict, List, Optional
 
-from . import asr, audio, multimodal, statement_report, subtitle, textfeat
+from . import (asr, audio, multimodal, speaker_analysis, statement_report,
+               subtitle, textfeat)
 from .analyzer import analyze
 from .config import Config
 from .progress import quiet_stderr
@@ -24,6 +25,7 @@ STAGES = [
     ("visual", "画面分析"),
     ("prosody", "语音韵律"),
     ("text", "语音/字幕"),
+    ("speaker", "说话人/嘴动"),
     ("feat", "文本特征"),
     ("fuse", "融合判定"),
     ("report", "生成报告"),
@@ -49,6 +51,10 @@ def run_statement(video: str, *,
                   out_dir: Optional[str] = None,
                   annotate: bool = False,
                   capture_mesh: bool = False,
+                  diarize: bool = False,
+                  lipmotion: bool = False,
+                  num_speakers: Optional[int] = None,
+                  hf_token: str = "",
                   cb: _Cb = None,
                   quiet: bool = True) -> Dict:
     video = os.path.abspath(video)
@@ -170,6 +176,25 @@ def run_statement(video: str, *,
     else:
         _emit(cb, "text", "skip", "无音轨")
 
+    # ---------------- ⑤b 说话人分离 + 嘴动检测（可选） ----------------
+    speaker_res = None
+    if cues and (diarize or lipmotion):
+        _emit(cb, "speaker", "start", "说话人 / 嘴动分析")
+        try:
+            def sprog(p, detail):
+                _emit(cb, "speaker", "update",
+                      {"pct": float(p), "detail": detail})
+            speaker_res = speaker_analysis.analyze(
+                video, wav_path, cues,
+                do_diarization=diarize, do_lipmotion=lipmotion,
+                num_speakers=num_speakers, hf_token=hf_token,
+                progress=sprog)
+            _emit(cb, "speaker", "done",
+                  f"{len(set(c.speaker for c in cues if c.speaker))} 位说话人"
+                  f" · {len(speaker_res.face_talks)} 张脸有嘴动")
+        except Exception as e:
+            _emit(cb, "speaker", "fail", str(e)[:60])
+
     # ---------------- ⑥ 文本特征 ----------------
     if cues:
         _emit(cb, "feat", "start", "统计语言特征")
@@ -181,13 +206,19 @@ def run_statement(video: str, *,
 
     # ---------------- ⑦ 融合 ----------------
     _emit(cb, "fuse", "start", "三路信号加权")
+    cue_meta = [{"start": c.start, "end": c.end, "text": c.text,
+                 "speaker": getattr(c, "speaker", None)} for c in cues]
+    speaker_events = []
+    if speaker_res is not None:
+        speaker_events = speaker_res.events
     res = multimodal.fuse(
         visual_series=vres.series, prosody=pros, cues=cues, duration=duration,
         window=window, calib=calib_eff, visual_summary=vres.summary,
         meta={"file": os.path.basename(video), "duration": duration,
               "resolution": size_txt, "fps": info["fps"] or 30,
               "window": window, "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-              "cues": [{"start": c.start, "end": c.end, "text": c.text} for c in cues]})
+              "cues": cue_meta, "speaker_events": speaker_events,
+              "speaker_faces": speaker_res.speaker_faces if speaker_res else {}})
     _emit(cb, "fuse", "done", f"可疑度 {res.overall:.0f} · {res.level}")
 
     # ---------------- ⑧ 报告 ----------------
@@ -200,5 +231,5 @@ def run_statement(video: str, *,
         "res": res, "vres": vres, "files": files, "src_label": src_label,
         "info": info, "duration": duration, "calib": calib_eff,
         "out_dir": out_dir, "cues": cues, "has_audio": has_audio,
-        "annotate": annotate_path,
+        "annotate": annotate_path, "speaker": speaker_res,
     }

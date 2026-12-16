@@ -12,7 +12,7 @@ import os
 import sys
 import urllib.request
 from dataclasses import dataclass
-from typing import Optional
+from typing import List, Optional
 
 import cv2
 import numpy as np
@@ -153,6 +153,55 @@ class FaceTracker:
                 obj.close()
             except Exception:
                 pass
+
+    # ------------------------------------------------------------------
+    def _infer_multi(self, rgb, w, h, ts):
+        """返回画面里所有可用人脸的关键点列表（多脸场景用）。"""
+        result = []
+        if self._mode == "tasks":
+            mp = self._mp
+            img = mp.Image(image_format=mp.ImageFormat.SRGB,
+                           data=np.ascontiguousarray(rgb))
+            if self._video_mode:
+                ts = int(ts or 0)
+                if ts <= self._last_ts:
+                    ts = self._last_ts + 1
+                self._last_ts = ts
+                res = self._landmarker.detect_for_video(img, ts)
+            else:
+                res = self._landmarker.detect(img)
+            faces = res.face_landmarks or []
+            for lm in faces:
+                pts = np.array([[p.x * w, p.y * h] for p in lm], dtype=np.float32)
+                if len(pts) >= 400:
+                    result.append(pts)
+        else:
+            rgb.flags.writeable = False
+            res = self._mesh.process(rgb)
+            faces = res.multi_face_landmarks or []
+            for face in faces:
+                pts = np.array([[p.x * w, p.y * h] for p in face.landmark],
+                               dtype=np.float32)
+                if len(pts) >= 400:
+                    result.append(pts)
+        self.face_count = len(result)
+        return result
+
+    def process_multi(self, frame_bgr: np.ndarray,
+                      timestamp_ms: Optional[int] = None) -> List[np.ndarray]:
+        """检测画面中多张人脸，返回每张脸的 478 关键点。
+
+        与 process() 相互独立，可同时调用；关键点是像素坐标。
+        """
+        h, w = frame_bgr.shape[:2]
+        if self._size != (w, h):
+            focal = float(w)
+            self._cam = np.array([[focal, 0, w / 2.0],
+                                  [0, focal, h / 2.0],
+                                  [0, 0, 1]], dtype=np.float64)
+            self._size = (w, h)
+        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+        return self._infer_multi(rgb, w, h, timestamp_ms)
 
     # ------------------------------------------------------------------
     def process(self, frame_bgr: np.ndarray, timestamp_ms: Optional[int] = None

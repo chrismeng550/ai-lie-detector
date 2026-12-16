@@ -307,6 +307,7 @@ ai-lie-detector/
 │   └── nginx.conf              # HTTPS / WSS 反向代理示例
 ├── docs/
 │   ├── WEB_API.md              # 完整接口协议文档
+│   ├── SPEAKER_AND_LIP.md      # 字幕自动生成/说话人分离/嘴动检测说明
 │   ├── DEPLOY.md               # 独立部署与第三方前端接入指南
 │   └── FRONTEND_JAVA_GUIDE.md  # 前端/Java业务系统对接说明（纯文本无代码版）
 ├── tests/

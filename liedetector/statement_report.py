@@ -156,12 +156,32 @@ def write_html(res: StatementResult, png: str, path: str,
             "<div class='legend'>z &gt; 0 表示朝“可疑”方向偏离，z &lt; 0 表示比基准更“正常”；"
             "频次类指标已按每百字归一。</div>")
 
-    # 字幕/转写原文
+    # 字幕/转写原文（带说话人标签）
     cues_html = ""
     if res.meta.get("cues"):
         cues_html = "".join(
-            f"<tr><td class='t'>{c['start']:.1f}–{c['end']:.1f}s</td><td>{c['text']}</td></tr>"
+            f"<tr><td class='t'>{c['start']:.1f}–{c['end']:.1f}s</td>"
+            f"<td>{c.get('speaker') or '—'}</td><td>{c['text']}</td></tr>"
             for c in res.meta["cues"])
+
+    # 说话人 / 嘴动分析区块
+    speaker_block = ""
+    sp_events = res.meta.get("speaker_events") or []
+    sp_faces = res.meta.get("speaker_faces") or {}
+    if sp_events or sp_faces:
+        rows = "".join(
+            f"<tr><td>{e.get('speaker', '—')}</td>"
+            f"<td>{e.get('label', '—')}</td>"
+            f"<td>{e.get('talking_ratio', '—')}</td></tr>"
+            for e in sp_events)
+        faces = "".join(f"<li>{k} → {v}</li>" for k, v in sp_faces.items())
+        speaker_block = (
+            "<h2>说话人与嘴动分析</h2>"
+            "<div class='note'>说话人分离按声学特征区分相对身份（A/B），"
+            "<b>不识别真实姓名</b>；嘴部动作只判断“谁在张嘴”，不是唇语转文字。</div>"
+            "<table><thead><tr><th>说话人</th><th>对应画面</th><th>嘴动占比</th></tr></thead>"
+            f"<tbody>{rows or '<tr><td colspan=3 class=\"na\">未检出多人说话</td></tr>'}</tbody></table>"
+            f"<div class='note'><ul>{faces}</ul></div>")
 
     vs = res.visual_summary or {}
     html = f"""<!DOCTYPE html>
@@ -266,9 +286,11 @@ def write_html(res: StatementResult, png: str, path: str,
 <h2>文本语言特征</h2>
 {text_block or '<div class="note">没有可用的文字内容（既没有字幕，语音识别也未启用）。</div>'}
 
+{speaker_block}
+
 <h2>转写 / 字幕原文</h2>
-<table><thead><tr><th>时间</th><th>内容</th></tr></thead>
-<tbody>{cues_html or '<tr><td colspan=2 class="na">无</td></tr>'}</tbody></table>
+<table><thead><tr><th>时间</th><th>说话人</th><th>内容</th></tr></thead>
+<tbody>{cues_html or '<tr><td colspan=3 class="na">无</td></tr>'}</tbody></table>
 
 <h2>怎么读这份报告</h2>
 <div class="note">

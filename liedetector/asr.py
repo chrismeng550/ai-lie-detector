@@ -36,6 +36,7 @@ def hint() -> str:
 
 def transcribe(wav_path: str, model_size: str = "small", language: str = "zh",
                model_dir: str = "models/whisper",
+               word_timestamps: bool = False,
                progress: Optional[Callable[[float], None]] = None) -> List[Cue]:
     if not available():
         raise RuntimeError(hint())
@@ -68,6 +69,7 @@ def transcribe(wav_path: str, model_size: str = "small", language: str = "zh",
 
     segments, info = model.transcribe(
         samples, language=language, beam_size=1, vad_filter=True,
+        word_timestamps=word_timestamps,
         # Whisper 中文默认容易输出繁体，用提示词把它拉回简体
         initial_prompt="以下是普通话的句子，请使用简体中文。",
         vad_parameters={"min_silence_duration_ms": 300},
@@ -75,7 +77,13 @@ def transcribe(wav_path: str, model_size: str = "small", language: str = "zh",
     total = float(getattr(info, "duration", 0.0) or len(samples) / 16000.0)
     cues: List[Cue] = []
     for seg in segments:
-        cues.append(Cue(float(seg.start), float(seg.end), str(seg.text).strip()))
+        cue = Cue(float(seg.start), float(seg.end), str(seg.text).strip())
+        if word_timestamps and getattr(seg, "words", None):
+            cue.words = [{"word": str(w.word), "start": float(w.start),
+                          "end": float(w.end),
+                          "probability": float(getattr(w, "probability", 0.0))}
+                         for w in seg.words]
+        cues.append(cue)
         if progress and total > 0:
             progress(min(float(seg.end) / total, 1.0))
     if progress:

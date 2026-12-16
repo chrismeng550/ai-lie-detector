@@ -53,6 +53,8 @@ class App(tk.Tk):
         self.sub_path: str | None = None
         self.asr_var = tk.StringVar(value="small")
         self.use_asr_var = tk.BooleanVar(value=True)
+        self.diarize_var = tk.BooleanVar(value=False)
+        self.lipmotion_var = tk.BooleanVar(value=False)
 
         self.q: "queue.Queue[tuple]" = queue.Queue()
         self.worker: threading.Thread | None = None
@@ -192,6 +194,12 @@ class App(tk.Tk):
         tk.Checkbutton(opt, text="语音识别", variable=self.use_asr_var, bg=PANEL, fg="#9fb0c2",
                        activebackground=PANEL, activeforeground=TEXT, selectcolor="#1b2531",
                        highlightthickness=0, bd=0, font=font(9)).pack(side="right", padx=(6, 0))
+        tk.Checkbutton(opt, text="说话人分离", variable=self.diarize_var, bg=PANEL, fg="#9fb0c2",
+                       activebackground=PANEL, activeforeground=TEXT, selectcolor="#1b2531",
+                       highlightthickness=0, bd=0, font=font(9)).pack(side="right", padx=(6, 0))
+        tk.Checkbutton(opt, text="嘴动检测", variable=self.lipmotion_var, bg=PANEL, fg="#9fb0c2",
+                       activebackground=PANEL, activeforeground=TEXT, selectcolor="#1b2531",
+                       highlightthickness=0, bd=0, font=font(9)).pack(side="right", padx=(6, 0))
         cb = ttk.Combobox(opt, textvariable=self.asr_var, values=("tiny", "base", "small", "medium"),
                           width=7, state="readonly", font=font(9))
         cb.pack(side="right")
@@ -285,7 +293,9 @@ class App(tk.Tk):
         out_dir = os.path.join(ROOT, "output", "gui_" + time.strftime("%Y%m%d_%H%M%S"))
         use_asr = True if self.use_asr_var.get() else False
         args = dict(subtitle_path=self.sub_path, use_asr=use_asr, asr_model=self.asr_var.get(),
-                    window=2.0, calib=8.0, out_dir=out_dir, capture_mesh=True, cb=self._cb)
+                    window=2.0, calib=8.0, out_dir=out_dir, capture_mesh=True, cb=self._cb,
+                    diarize=bool(self.diarize_var.get()),
+                    lipmotion=bool(self.lipmotion_var.get()))
         self.worker = threading.Thread(target=self._work, args=(self.video_path, args), daemon=True)
         self.worker.start()
 

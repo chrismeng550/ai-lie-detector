@@ -37,6 +37,14 @@ def parse_args():
     p.add_argument("--calib", type=float, default=8.0, help="画面基线校准秒数（默认 8）")
     p.add_argument("-o", "--out", default=None, help="输出目录")
     p.add_argument("--annotate", action="store_true", help="额外输出带叠加层的视频")
+    p.add_argument("--diarize", action="store_true",
+                   help="启用说话人分离（区分 A/B 说了什么，无需 token）")
+    p.add_argument("--lipmotion", action="store_true",
+                   help="启用嘴部动作检测（谁在张嘴，非唇语转文字）")
+    p.add_argument("--speakers", type=int, default=None,
+                   help="预计说话人数，如 2；不传则自动尝试 1~3")
+    p.add_argument("--hf-token", default="",
+                   help="HuggingFace token（配 EXAM_USE_PYANNOTE=1 时用 pyannote 更准）")
     p.add_argument("--no-ui", action="store_true", help="关闭实时面板，只打日志")
     return p.parse_args()
 
@@ -70,7 +78,9 @@ def main():
         out = run_statement(video, subtitle_path=args.subtitle, use_asr=args.asr,
                             asr_model=args.asr_model, window=args.window,
                             calib=args.calib, out_dir=out_dir,
-                            annotate=args.annotate, cb=cb)
+                            annotate=args.annotate, cb=cb,
+                            diarize=args.diarize, lipmotion=args.lipmotion,
+                            num_speakers=args.speakers, hf_token=args.hf_token)
     except Exception as e:
         print(f"\n[错误] {e}")
         return 3

@@ -34,7 +34,15 @@ AI 考试异常行为检测系统（同时保留 AI 陈述可信度分析功能�
 - 部署：`Dockerfile`、`docker-compose.yml`、`deploy/nginx.conf`（HTTPS/WSS）、`.env.example`、`run_web.bat`。
 - 测试：`tests/web_smoke.py`、`tests/external_client_smoke.py`、`tests/camera_probe.py`，均通过。
 
-### 4. 对接文档
+### 4. 字幕/说话人增强（新增）
+- 无字幕视频自动用 faster-whisper 转简体中文（默认开启，已验证）。
+- `liedetector/diarize.py`：轻量说话人分离（MFCC+基频聚类，无需 token），可选 pyannote（需 HuggingFace token）。
+- `liedetector/lipmotion.py`：多脸嘴动检测，判断谁在张嘴（非唇语转文字）。
+- `liedetector/speaker_analysis.py`：把说话人标签写回字幕，并映射到画面左/中/右。
+- CLI: `--diarize --lipmotion --speakers N --hf-token xxx`；GUI 新增两个勾选框；报告新增说话人列和分析区块。
+- 说明文档：`docs/SPEAKER_AND_LIP.md`。
+
+### 5. 对接文档
 - `docs/WEB_API.md`：完整 REST / WebSocket 协议、错误码、上报协议。
 - `docs/DEPLOY.md`：独立部署、跨域配置、第三方前端 JS 示例、小程序要点、上线检查清单。
 - `docs/FRONTEND_JAVA_GUIDE.md`：给前端/Java 同事的纯说明版（前端调什么、Java 调 Python 的哪些接口、Webhook、人工复核表设计）。

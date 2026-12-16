@@ -6,8 +6,8 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
-from typing import List
+from dataclasses import dataclass, field
+from typing import List, Optional
 
 _TS = re.compile(
     r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})")
@@ -18,6 +18,8 @@ class Cue:
     start: float
     end: float
     text: str
+    words: Optional[List[dict]] = field(default=None, repr=False)
+    speaker: Optional[str] = field(default=None)
 
     @property
     def dur(self) -> float:
