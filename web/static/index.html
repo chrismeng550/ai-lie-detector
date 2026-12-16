@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>考试异常行为检测 · H5 演示</title>
+<style>
+:root{color-scheme:dark;--bg:#0a0e13;--panel:#111821;--border:#1c2733;--text:#e6edf3;--muted:#738294;--cyan:#22d3ee;--green:#34d399;--amber:#fbbf24;--red:#f87171}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Microsoft YaHei UI","PingFang SC",sans-serif}
+header{padding:18px 16px 12px;border-bottom:1px solid var(--border)}
+h1{font-size:18px;margin:0 0 5px}.sub{font-size:12px;color:var(--muted)}
+.wrap{padding:14px;max-width:760px;margin:0 auto}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+label{font-size:12px;color:var(--muted)}
+input,select{background:#0d131b;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:9px 10px;font-size:13px;outline:none;min-width:0}
+input[type=text]{flex:1;min-width:120px}
+button{background:#18222e;color:#c7d3e0;border:0;border-radius:8px;padding:10px 14px;font-size:13px;cursor:pointer}
+button.primary{background:var(--cyan);color:#04202a;font-weight:600}
+button.danger{background:#3a1a1a;color:#fca5a5}
+button:disabled{opacity:.45;cursor:not-allowed}
+video{width:100%;max-height:46vh;background:#05070a;border-radius:10px;display:block}
+.gauge{width:132px;height:132px;border-radius:50%;background:conic-gradient(var(--green) 0deg 360deg,#182230 0deg);display:grid;place-items:center;margin:10px auto}
+.gauge.in{background:conic-gradient(var(--green) 0deg,var(--amber) 90deg,var(--red) 180deg,#182230 180deg)}
+.gauge .inner{width:104px;height:104px;border-radius:50%;background:var(--panel);display:flex;flex-direction:column;align-items:center;justify-content:center}
+.gauge b{font-size:34px;line-height:1}.gauge small{font-size:11px;color:var(--muted);margin-top:4px}
+.stat{font-size:12px;color:var(--muted);line-height:1.7;word-break:break-all}
+ul{list-style:none;padding:0;margin:8px 0 0;max-height:230px;overflow:auto}
+li{padding:8px 10px;border-bottom:1px solid var(--border);font-size:12px;display:flex;justify-content:space-between;gap:10px}
+li span:last-child{color:var(--muted);white-space:nowrap}
+.bar{height:7px;background:#16202b;border-radius:6px;overflow:hidden;margin-top:8px}.bar>i{display:block;height:100%;width:0;background:var(--cyan)}
+a{color:var(--cyan);font-size:13px}
+.warn{font-size:12px;color:#fde68a;background:#3a2c14;border:1px solid #fbbf24;border-radius:8px;padding:10px;line-height:1.6}
+.hide{display:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>考试异常行为检测 · H5 演示</h1>
+  <div class="sub">前端只负责授权、采帧与上传；检测、预警与报告都在后端完成</div>
+</header>
+
+<div class="wrap">
+  <div class="card">
+    <div class="row">
+      <input id="examId" type="text" value="EXAM-2026-001" placeholder="考试编号">
+      <input id="candidateId" type="text" value="CANDIDATE-001" placeholder="考生编号">
+    </div>
+    <div class="row">
+      <input id="token" type="text" value="exam-demo-token" placeholder="接口 Token">
+      <button class="primary" id="btnSession">创建会话</button>
+    </div>
+    <div class="stat" id="sessionInfo">会话：未创建</div>
+    <label><input type="checkbox" id="consent" style="width:auto;min-width:0"> 我同意在考试期间使用摄像头进行异常行为风险提示</label>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 10px;font-size:15px">场景一 · 实时监控</h3>
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="canvas" width="320" height="240" class="hide"></canvas>
+    <div class="row" style="margin-top:10px">
+      <button id="btnCamera">授权并打开摄像头</button>
+      <button id="btnLive" disabled>开始实时检测</button>
+      <button id="btnRecord" disabled>开始录像</button>
+    </div>
+    <div class="gauge" id="liveGauge"><div class="inner"><b id="liveScore">—</b><small>实时风险</small></div></div>
+    <div class="stat" id="liveStat">等待授权…</div>
+    <ul id="liveEvents"></ul>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 10px;font-size:15px">场景二 · 录像上传分析</h3>
+    <div class="row">
+      <input type="file" id="file" accept="video/*" style="font-size:12px">
+      <button id="btnUpload" disabled>上传并分析</button>
+    </div>
+    <div class="bar"><i id="anBar"></i></div>
+    <div class="stat" id="anStat">等待上传…</div>
+    <div class="gauge" id="anGauge"><div class="inner"><b id="anScore">—</b><small>综合风险</small></div></div>
+    <ul id="anEvents"></ul>
+    <a id="reportLink" class="hide" target="_blank">打开分析报告</a>
+  </div>
+
+  <div class="warn">本系统只输出异常行为风险线索，不判定“作弊”。误报和漏报都可能存在，必须由监考人员复核；请遵守告知同意与隐私合规要求。</div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let SID = '', WS = null, STREAM = null, REC = null, CHUNKS = [], LAST_VIDEO_ID = '';
+const TOKEN = () => $('token').value.trim() || 'exam-demo-token';
+const H = () => ({'Content-Type':'application/json','X-Exam-Token':TOKEN()});
+const api = (p, o={}) => fetch(p, o).then(async r => {
+  const data = await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(data.detail || r.statusText);
+  return data;
+});
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+$('btnSession').onclick = async () => {
+  try {
+    const d = await api('/api/sessions', {method:'POST',headers:H(),body:JSON.stringify({
+      exam_id:$('examId').value.trim(), candidate_id:$('candidateId').value.trim(), mode:'hybrid'
+    })});
+    SID = d.session_id;
+    if(d.token) $('token').value = d.token;
+    $('sessionInfo').textContent = `会话：${SID} · 考试 ${$('examId').value.trim()}`;
+    $('btnLive').disabled = true; $('btnRecord').disabled = true; $('btnUpload').disabled = false;
+    $('liveStat').textContent = '会话已创建，请授权摄像头';
+  } catch(e){ alert('创建会话失败：'+e.message); }
+};
+
+$('btnCamera').onclick = async () => {
+  if(!SID){ alert('请先创建会话'); return; }
+  if(!$('consent').checked){ alert('请先勾选授权同意'); return; }
+  try {
+    STREAM = await navigator.mediaDevices.getUserMedia({video:{width:640,height:480},audio:false});
+    $('video').srcObject = STREAM;
+    await api(`/api/sessions/${SID}/consent?token=${TOKEN()}`,{method:'POST',headers:H(),body:JSON.stringify({
+      camera:true,microphone:false,storage:true,note:'H5 user consent'
+    })});
+    $('btnLive').disabled = false; $('btnRecord').disabled = false;
+    $('liveStat').textContent = '摄像头已授权，可以开始实时检测';
+  } catch(e){ alert('摄像头授权失败：'+e.message); }
+};
+
+function setGauge(el, score){
+  const v = Math.max(0,Math.min(100,Number(score)||0));
+  el.classList.toggle('in', v>0);
+  const deg = Math.round(v/100*180);
+  el.style.background = v<=0 ? '#182230' : `conic-gradient(${v<35?'#34d399':v<55?'#22d3ee':v<70?'#fbbf24':'#f87171'} 0deg,${deg}deg,#182230 ${deg}deg)`;
+}
+
+function addEvent(ul, ev){
+  const li=document.createElement('li');
+  const sev={1:'提示',2:'预警',3:'严重'}[ev.severity]||'提示';
+  li.innerHTML=`<span>${esc(sev)} · ${esc(ev.label)} · ${esc(ev.detail||'')}</span><span>${Number(ev.time||ev.t||0).toFixed?.(1)||ev.time||''}s</span>`;
+  ul.prepend(li);
+}
+
+$('btnLive').onclick = () => {
+  if(WS){ WS.close(); WS=null; $('btnLive').textContent='开始实时检测'; return; }
+  const proto = location.protocol==='https:'?'wss':'ws';
+  WS = new WebSocket(`${proto}://${location.host}/ws/monitor/${SID}?token=${TOKEN()}`);
+  WS.onopen = () => {
+    $('btnLive').textContent='停止实时检测';
+    $('liveStat').textContent='实时检测中…';
+    const ctx=$('canvas').getContext('2d');
+    window.__frameTimer=setInterval(()=>{
+      if(!WS||WS.readyState!==1||!STREAM) return;
+      ctx.drawImage($('video'),0,0,320,240);
+      WS.send(JSON.stringify({type:'frame',ts:Date.now(),image:$('canvas').toDataURL('image/jpeg',0.55)}));
+    },220);
+  };
+  WS.onmessage = e => {
+    const d=JSON.parse(e.data);
+    if(d.type==='frame_result'){
+      $('liveScore').textContent=Math.round(d.risk);
+      setGauge($('liveGauge'),d.risk);
+      $('liveStat').textContent=`人脸 ${d.face_count} · 偏航 ${d.yaw}° · 俯仰 ${d.pitch}° · 线索 ${d.conditions.join('、')||'无'}`;
+      d.events.forEach(ev=>addEvent($('liveEvents'),ev));
+    } else if(d.type==='error'){ $('liveStat').textContent='错误：'+d.detail; }
+  };
+  WS.onclose = () => { clearInterval(window.__frameTimer); WS=null; $('btnLive').textContent='开始实时检测'; };
+};
+
+$('btnRecord').onclick = () => {
+  if(REC){ REC.stop(); $('btnRecord').textContent='开始录像'; return; }
+  if(!STREAM){ alert('请先授权摄像头'); return; }
+  CHUNKS=[];
+  const mime=MediaRecorder.isTypeSupported('video/webm;codecs=vp8')?'video/webm;codecs=vp8':'video/webm';
+  REC=new MediaRecorder(STREAM,{mimeType:mime});
+  REC.ondataavailable=e=>{if(e.data.size)CHUNKS.push(e.data);};
+  REC.onstop=async()=>{
+    const blob=new Blob(CHUNKS,{type:'video/webm'});
+    const file=new File([blob],`exam_${Date.now()}.webm`,{type:'video/webm'});
+    await uploadFile(file);
+  };
+  REC.start(1000);
+  $('btnRecord').textContent='停止录像并上传';
+  $('liveStat').textContent='录像中…';
+};
+
+$('file').onchange = e => { $('btnUpload').disabled = !e.target.files[0] || !SID; };
+
+async function uploadFile(file){
+  if(!SID){ alert('请先创建会话'); return; }
+  try{
+    $('anStat').textContent='上传中…';
+    const fd=new FormData(); fd.append('file',file);
+    const up=await api(`/api/videos?session_id=${SID}&token=${TOKEN()}`,{method:'POST',headers:{'X-Exam-Token':TOKEN()},body:fd});
+    LAST_VIDEO_ID=up.video_id;
+    $('anStat').textContent=`上传完成：${up.video_id}，正在创建分析任务…`;
+    const task=await api('/api/analyze?token='+TOKEN(),{method:'POST',headers:H(),body:JSON.stringify({
+      session_id:SID,video_id:LAST_VIDEO_ID,auto_upload:false
+    })});
+    pollTask(task.task_id);
+  }catch(e){ $('anStat').textContent='上传失败：'+e.message; }
+}
+
+$('btnUpload').onclick = () => { const f=$('file').files[0]; if(f) uploadFile(f); };
+
+function pollTask(id){
+  $('anStat').textContent='分析任务已创建…';
+  const timer=setInterval(async()=>{
+    try{
+      const t=await api(`/api/tasks/${id}?token=${TOKEN()}`);
+      $('anBar').style.width=(t.progress*100).toFixed(0)+'%';
+      $('anStat').textContent=`状态：${t.status} · ${t.detail||''}`;
+      if(t.status==='done'){
+        clearInterval(timer);
+        const r=t.result;
+        $('anScore').textContent=Math.round(r.overall);
+        setGauge($('anGauge'),r.overall);
+        $('anEvents').innerHTML='';
+        r.events.forEach(ev=>addEvent($('anEvents'),ev));
+        const a=$('reportLink'); a.href=r.report_url+'&token='+TOKEN(); a.classList.remove('hide');
+        a.textContent=`打开分析报告（${r.event_count} 条事件）`;
+      } else if(t.status==='failed'){ clearInterval(timer); $('anStat').textContent='分析失败：'+t.detail; }
+    }catch(e){ clearInterval(timer); $('anStat').textContent='查询失败：'+e.message; }
+  },1500);
+}
+</script>
+</body>
+</html>

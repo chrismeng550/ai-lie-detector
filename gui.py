@@ -1,0 +1,571 @@
+"""AI 陈述分析 · 图形界面（Tkinter）。
+
+流程：选视频 -> 分析（带步骤进度）-> 回放，视频下方实时显示
+      「综合可疑度」指针 + 画面/声音/文字三张通道卡片。
+
+启动：双击 run_gui.bat，或  .venv\\Scripts\\python gui.py
+"""
+from __future__ import annotations
+
+import os
+import queue
+import sys
+import threading
+import time
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+import cv2
+from PIL import Image, ImageTk
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, ROOT)
+
+from liedetector import gui_widgets as W                      # noqa: E402
+from liedetector.gui_widgets import (BG, BORDER, CYAN, DIM, GREEN,   # noqa: E402
+                                     LIME, MUTED, PANEL, PANEL2, RED,
+                                     TEXT, AMBER, ChannelCard, Gauge,
+                                     Scrubber, color_of, font, init_fonts,
+                                     level_of)
+from liedetector.overlay import MESH_GROUP_POS, MESH_SUBSET   # noqa: E402
+from liedetector.pipeline import STAGES, run_statement        # noqa: E402
+
+APP_W, APP_H = 1180, 860
+VIDEO_MAX_W, VIDEO_MAX_H = 1120, 400
+
+
+def fmt_time(t: float) -> str:
+    t = max(0.0, t)
+    return f"{int(t // 60):02d}:{t % 60:04.1f}"
+
+
+class App(tk.Tk):
+    # ------------------------------------------------------------------
+    def __init__(self):
+        super().__init__()
+        self.title("AI 陈述分析 · 多模态（画面 / 语音 / 文字）")
+        self.configure(bg=BG)
+        self.geometry(f"{APP_W}x{APP_H}")
+        self.minsize(1060, 800)
+        init_fonts(self)
+
+        self.video_path: str | None = None
+        self.sub_path: str | None = None
+        self.asr_var = tk.StringVar(value="small")
+        self.use_asr_var = tk.BooleanVar(value=True)
+
+        self.q: "queue.Queue[tuple]" = queue.Queue()
+        self.worker: threading.Thread | None = None
+        self.out: dict | None = None
+        self.res = None
+        self.vres = None
+        self.stage_state = {k: {"status": "wait", "detail": "", "pct": 0.0} for k, _ in STAGES}
+
+        # 回放
+        self.cap: cv2.VideoCapture | None = None
+        self.fps = 25.0
+        self.n_frames = 0
+        self.duration = 1.0
+        self.cur_idx = 0
+        self.playing = False
+        self.speed = 1.0
+        self._t0 = 0.0
+        self._start_idx = 0
+        self._photo = None
+        self.disp_w = self.disp_h = 0
+        self.cur_win = -1
+
+        self._build_ui()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<space>", lambda e: self._toggle_play())
+        self.bind("<Left>", lambda e: self._seek_rel(-2))
+        self.bind("<Right>", lambda e: self._seek_rel(2))
+        self.after(60, self._poll_queue)
+
+    # ==================================================================
+    # 界面搭建
+    # ==================================================================
+    def _build_ui(self):
+        self._build_topbar()
+
+        body = tk.Frame(self, bg=BG)
+        body.pack(fill="both", expand=True, padx=14, pady=(10, 12))
+
+        # ---------- 视频区 ----------
+        self.stage = tk.Frame(body, bg="#05070a", highlightthickness=1,
+                              highlightbackground=BORDER)
+        self.stage.pack(fill="x")
+        self.stage.pack_propagate(False)
+        self.stage.configure(height=VIDEO_MAX_H + 2)
+
+        self.vcanvas = tk.Canvas(self.stage, bg="#05070a", highlightthickness=0, bd=0)
+        self.vcanvas.place(relx=0.5, rely=0.5, anchor="center",
+                           width=VIDEO_MAX_W, height=VIDEO_MAX_H)
+        self._img_item = self.vcanvas.create_image(VIDEO_MAX_W // 2, VIDEO_MAX_H // 2,
+                                                   anchor="center")
+        self._hud_bg = self.vcanvas.create_rectangle(14, 14, 150, 52, fill="#0d131b",
+                                                     outline="", state="hidden")
+        self._hud_tx = self.vcanvas.create_text(24, 26, text="", anchor="w",
+                                                fill=TEXT, font=font(10), state="hidden")
+        self._hud_v = self.vcanvas.create_text(24, 41, text="", anchor="w",
+                                               fill=CYAN, font=font(11, True), state="hidden")
+        self._idle_txt = self.vcanvas.create_text(
+            VIDEO_MAX_W // 2, VIDEO_MAX_H // 2 - 16,
+            text="选择一段视频，点击右上角「开始分析」", fill="#4b5a6b", font=font(13))
+        self._idle_sub = self.vcanvas.create_text(
+            VIDEO_MAX_W // 2, VIDEO_MAX_H // 2 + 18,
+            text="支持 mp4 / mov / mkv；有同名 .srt 字幕会自动使用",
+            fill="#33404f", font=font(10))
+
+        # ---------- 分析进度面板（盖在视频区上） ----------
+        self.apanel = tk.Frame(self.stage, bg="#080c11")
+        self._ap_title = tk.Label(self.apanel, text="", bg="#080c11", fg=TEXT, font=font(13, True))
+        self._ap_title.pack(pady=(26, 4))
+        self._ap_sub = tk.Label(self.apanel, text="", bg="#080c11", fg=MUTED, font=font(9))
+        self._ap_sub.pack()
+        self._ap_bar = tk.Canvas(self.apanel, width=560, height=12, bg="#080c11",
+                                 highlightthickness=0, bd=0)
+        self._ap_bar.pack(pady=(14, 16))
+        self._ap_bar_bg = self._ap_bar.create_rectangle(0, 2, 560, 10, fill="#16202b", outline="")
+        self._ap_bar_fg = self._ap_bar.create_rectangle(0, 2, 0, 10, fill=CYAN, outline="")
+        self._ap_rows = tk.Frame(self.apanel, bg="#080c11")
+        self._ap_rows.pack()
+        self._ap_labels = []
+        for i, (k, t) in enumerate(STAGES):
+            sym = tk.Label(self._ap_rows, text="○", bg="#080c11", fg=DIM, font=font(11),
+                           width=2)
+            ttl = tk.Label(self._ap_rows, text=t, bg="#080c11", fg="#93a3b5", font=font(10),
+                           width=12, anchor="w")
+            det = tk.Label(self._ap_rows, text="—", bg="#080c11", fg=DIM, font=font(10),
+                           width=46, anchor="w")
+            sym.grid(row=i, column=0, pady=2, sticky="w")
+            ttl.grid(row=i, column=1, pady=2, sticky="w")
+            det.grid(row=i, column=2, pady=2, sticky="w", padx=(6, 0))
+            self._ap_labels.append((k, sym, ttl, det))
+
+        # ---------- 信息条 ----------
+        strip = tk.Frame(body, bg=BG)
+        strip.pack(fill="x", pady=(8, 2))
+        self.lb_time = tk.Label(strip, text="00:00.0 / 00:00.0", bg=BG, fg=TEXT, font=font(10, True))
+        self.lb_time.pack(side="left")
+        self.lb_win = tk.Label(strip, text="", bg=BG, fg=MUTED, font=font(10))
+        self.lb_win.pack(side="left", padx=(14, 0))
+        self.lb_reason = tk.Label(strip, text="", bg=BG, fg="#9fb0c2", font=font(10), anchor="e")
+        self.lb_reason.pack(side="right")
+
+        # ---------- 时间轴 ----------
+        self.scrub = Scrubber(body, on_seek=self._seek_to)
+        self.scrub.pack(fill="x", pady=(2, 8))
+
+        # ---------- 仪表盘 ----------
+        dash = tk.Frame(body, bg=BG)
+        dash.pack(fill="x")
+        self.card_vis = ChannelCard(dash, "画面", "40%", CYAN)
+        self.card_pro = ChannelCard(dash, "声音", "35%", LIME)
+        self.card_txt = ChannelCard(dash, "文字", "25%", AMBER)
+        for c in (self.card_vis, self.card_pro, self.card_txt):
+            c.pack(side="left", padx=(0, 10))
+        self.gauge_wrap = tk.Frame(dash, bg=PANEL, highlightthickness=1,
+                                   highlightbackground=BORDER)
+        self.gauge_wrap.pack(side="left", fill="both", expand=True)
+        self.gauge = Gauge(self.gauge_wrap, width=300, height=236)
+        self.gauge.pack(fill="both", expand=True)
+
+    def _build_topbar(self):
+        bar = tk.Frame(self, bg=PANEL, height=56)
+        bar.pack(fill="x")
+        bar.pack_propagate(False)
+
+        tk.Label(bar, text="AI 陈述分析", bg=PANEL, fg=TEXT, font=font(13, True)).pack(
+            side="left", padx=(16, 8), pady=14)
+        tk.Label(bar, text="多模态 · 画面 / 语音 / 文字", bg=PANEL, fg=DIM,
+                 font=font(9)).pack(side="left", pady=18)
+
+        self.btn_report = self._btn(bar, "打开报告", self._open_report, primary=False)
+        self.btn_report.pack(side="right", padx=(0, 14), pady=11)
+        self.btn_run = self._btn(bar, "开始分析", self._start, primary=True)
+        self.btn_run.pack(side="right", padx=(0, 8), pady=11)
+
+        # 右半区：选项
+        opt = tk.Frame(bar, bg=PANEL)
+        opt.pack(side="right", padx=(0, 18))
+        tk.Checkbutton(opt, text="语音识别", variable=self.use_asr_var, bg=PANEL, fg="#9fb0c2",
+                       activebackground=PANEL, activeforeground=TEXT, selectcolor="#1b2531",
+                       highlightthickness=0, bd=0, font=font(9)).pack(side="right", padx=(6, 0))
+        cb = ttk.Combobox(opt, textvariable=self.asr_var, values=("tiny", "base", "small", "medium"),
+                          width=7, state="readonly", font=font(9))
+        cb.pack(side="right")
+        self.lb_sub = tk.Label(opt, text="字幕：无", bg=PANEL, fg=DIM, font=font(9))
+        self.lb_sub.pack(side="right", padx=(0, 16))
+        self._btn(opt, "选字幕", self._pick_sub, primary=False, small=True).pack(side="right", padx=(0, 6))
+
+        # 左半区：文件
+        left = tk.Frame(bar, bg=PANEL)
+        left.pack(side="left", padx=(18, 0))
+        self.lb_file = tk.Label(left, text="未选择视频", bg=PANEL, fg="#9fb0c2", font=font(9))
+        self.lb_file.pack(side="left", padx=(0, 10))
+        self._btn(left, "选择视频", self._pick_video, primary=False, small=True).pack(side="left")
+
+    def _btn(self, parent, text, cmd, primary=False, small=False):
+        bg = CYAN if primary else "#18222e"
+        fg = "#04202a" if primary else "#c7d3e0"
+        hover = "#67e8f9" if primary else "#22303f"
+        b = tk.Button(parent, text=text, command=cmd, bg=bg, fg=fg,
+                      activebackground=hover, activeforeground=fg,
+                      relief="flat", bd=0, highlightthickness=0,
+                      font=font(9 if small else 10, primary),
+                      padx=10 if small else 18, pady=3 if small else 7,
+                      cursor="hand2")
+        b.bind("<Enter>", lambda e: b.configure(bg=hover) if b["state"] != "disabled" else None)
+        b.bind("<Leave>", lambda e: b.configure(bg=bg) if b["state"] != "disabled" else None)
+        return b
+
+    # ==================================================================
+    # 选择文件
+    # ==================================================================
+    def _pick_video(self):
+        p = filedialog.askopenfilename(
+            title="选择视频",
+            filetypes=[("视频文件", "*.mp4 *.mov *.mkv *.avi *.m4v *.flv *.webm"), ("所有文件", "*.*")])
+        if not p:
+            return
+        self.video_path = p
+        self.lb_file.configure(text=os.path.basename(p), fg=TEXT)
+        # 自动发现同名字幕
+        stem = os.path.splitext(p)[0]
+        sub = None
+        for ext in (".srt", ".vtt"):
+            if os.path.isfile(stem + ext):
+                sub = stem + ext
+                break
+        self.sub_path = sub
+        self.lb_sub.configure(text=f"字幕：{os.path.basename(sub)}" if sub else "字幕：无（将用语音识别）",
+                              fg="#8fd3a0" if sub else DIM)
+        self._show_idle(f"已选择：{os.path.basename(p)}", "点击右上角「开始分析」")
+
+    def _pick_sub(self):
+        p = filedialog.askopenfilename(
+            title="选择字幕", filetypes=[("字幕文件", "*.srt *.vtt *.txt"), ("所有文件", "*.*")])
+        if p:
+            self.sub_path = p
+            self.lb_sub.configure(text=f"字幕：{os.path.basename(p)}", fg="#8fd3a0")
+
+    # ==================================================================
+    # 分析
+    # ==================================================================
+    def _start(self):
+        if self.worker and self.worker.is_alive():
+            return
+        if not self.video_path or not os.path.isfile(self.video_path):
+            messagebox.showinfo("提示", "请先选择一段视频")
+            return
+        self._stop_play()
+        if self.cap is not None:
+            self.cap.release()
+            self.cap = None
+        self.out = None
+        self.btn_run.configure(state="disabled", bg="#1b2531", fg=DIM)
+        self.btn_report.configure(state="disabled")
+
+        # 重置面板
+        for k, sym, ttl, det in self._ap_labels:
+            sym.configure(text="○", fg=DIM)
+            ttl.configure(fg="#93a3b5")
+            det.configure(text="—", fg=DIM)
+        self.stage_state = {k: {"status": "wait", "detail": "", "pct": 0.0} for k, _ in STAGES}
+        self._ap_title.configure(text=f"正在分析：{os.path.basename(self.video_path)}")
+        self._ap_sub.configure(text="正在读取视频信息 …")
+        self._ap_bar.coords(self._ap_bar_fg, 0, 2, 0, 10)
+
+        self.vcanvas.place_forget()
+        self.vcanvas.itemconfigure(self._idle_txt, state="hidden")
+        self.vcanvas.itemconfigure(self._idle_sub, state="hidden")
+        self.apanel.place(relx=0.5, rely=0.5, anchor="center", width=VIDEO_MAX_W, height=VIDEO_MAX_H)
+
+        out_dir = os.path.join(ROOT, "output", "gui_" + time.strftime("%Y%m%d_%H%M%S"))
+        use_asr = True if self.use_asr_var.get() else False
+        args = dict(subtitle_path=self.sub_path, use_asr=use_asr, asr_model=self.asr_var.get(),
+                    window=2.0, calib=8.0, out_dir=out_dir, capture_mesh=True, cb=self._cb)
+        self.worker = threading.Thread(target=self._work, args=(self.video_path, args), daemon=True)
+        self.worker.start()
+
+    def _work(self, video, args):
+        try:
+            out = run_statement(video, **args)
+            self.q.put(("done", out))
+        except Exception as e:  # noqa: BLE001
+            self.q.put(("error", str(e)))
+
+    def _cb(self, key, event, data):
+        self.q.put(("stage", key, event, data))
+
+    # ------------------------------------------------------------------
+    def _poll_queue(self):
+        try:
+            while True:
+                msg = self.q.get_nowait()
+                kind = msg[0]
+                if kind == "stage":
+                    self._on_stage(msg[1], msg[2], msg[3])
+                elif kind == "done":
+                    self._on_done(msg[1])
+                elif kind == "error":
+                    self._on_error(msg[1])
+        except queue.Empty:
+            pass
+        self.after(60, self._poll_queue)
+
+    _SYM = {"wait": "○", "run": "⟳", "done": "✓", "skip": "–", "fail": "✗"}
+    _COL = {"wait": DIM, "run": CYAN, "done": GREEN, "skip": "#6b7a8c", "fail": RED}
+
+    def _on_stage(self, key, event, data):
+        st = self.stage_state[key]
+        if event == "start":
+            st["status"] = "run"
+            st["detail"] = data or ""
+        elif event == "update":
+            st["status"] = "run"
+            st["pct"] = (data or {}).get("pct", 0.0)
+            st["detail"] = (data or {}).get("detail", "")
+        elif event == "done":
+            st["status"] = "done"
+            st["pct"] = 1.0
+            st["detail"] = data or ""
+        elif event == "skip":
+            st["status"] = "skip"
+            st["detail"] = data or "跳过"
+        elif event == "fail":
+            st["status"] = "fail"
+            st["detail"] = data or "失败"
+
+        for k, sym, ttl, det in self._ap_labels:
+            s = self.stage_state[k]
+            sym.configure(text=self._SYM[s["status"]], fg=self._COL[s["status"]])
+            ttl.configure(fg=TEXT if s["status"] in ("run", "done") else "#93a3b5")
+            txt = s["detail"]
+            if s["status"] == "run" and s["pct"] > 0:
+                txt = f"{s['pct'] * 100:3.0f}%  {txt}"
+            det.configure(text=txt or "—", fg="#b6c4d4" if s["status"] == "run" else "#7f8ea0")
+
+        # 总进度 = 已完成步数 + 当前步进度
+        done = sum(1 for s in self.stage_state.values() if s["status"] in ("done", "skip", "fail"))
+        run = [s for s in self.stage_state.values() if s["status"] == "run"]
+        total = (done + (run[0]["pct"] if run else 0.0)) / len(STAGES)
+        self._ap_bar.coords(self._ap_bar_fg, 0, 2, int(560 * total), 10)
+        self._ap_sub.configure(text=f"总进度 {total * 100:.0f}%")
+
+    def _on_error(self, msg):
+        self.apanel.place_forget()
+        self.vcanvas.place(relx=0.5, rely=0.5, anchor="center",
+                           width=VIDEO_MAX_W, height=VIDEO_MAX_H)
+        self.btn_run.configure(state="normal", bg=CYAN, fg="#04202a")
+        messagebox.showerror("分析失败", msg)
+        self._show_idle("分析失败", msg[:60])
+
+    # ------------------------------------------------------------------
+    def _on_done(self, out: dict):
+        self.out = out
+        self.res = out["res"]
+        self.vres = out["vres"]
+        self.apanel.place_forget()
+        self.vcanvas.place(relx=0.5, rely=0.5, anchor="center",
+                           width=VIDEO_MAX_W, height=VIDEO_MAX_H)
+        self.btn_run.configure(state="normal", bg=CYAN, fg="#04202a")
+        self.btn_report.configure(state="normal")
+
+        # 打开视频准备回放
+        cap = cv2.VideoCapture(self.video_path)
+        if not cap.isOpened():
+            messagebox.showerror("错误", "无法重新打开视频")
+            return
+        self.cap = cap
+        self.fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+        if self.fps <= 1 or self.fps != self.fps:
+            self.fps = 25.0
+        self.n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        self.duration = max(out["duration"], 0.1)
+        self.frame_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        self.frame_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        scale = min(VIDEO_MAX_W / self.frame_w, VIDEO_MAX_H / self.frame_h)
+        self.disp_w = int(self.frame_w * scale) // 2 * 2
+        self.disp_h = int(self.frame_h * scale) // 2 * 2
+
+        # 数据装填
+        res = self.res
+        wins = [(w.t0, w.t1, w.score) for w in res.windows]
+        self.scrub.set_data(self.duration, wins)
+        self.card_vis.set_series([w.visual for w in res.windows], self.duration)
+        self.card_pro.set_series([w.prosody for w in res.windows], self.duration)
+        self.card_txt.set_series([w.text for w in res.windows], self.duration)
+
+        self.vcanvas.coords(self._img_item, VIDEO_MAX_W // 2, VIDEO_MAX_H // 2)
+        self.cur_idx = 0
+        self.cur_win = -1
+        self._seek_to(0.0, autoplay=True)
+
+    # ==================================================================
+    # 回放
+    # ==================================================================
+    def _seek_to(self, t: float, autoplay: bool = False):
+        if self.cap is None or not getattr(self, "out", None):
+            return
+        idx = int(max(0.0, min(self.duration - 0.02, t)) * self.fps)
+        idx = min(idx, max(self.n_frames - 1, 0))
+        self.cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+        self.cur_idx = idx
+        self._start_idx = idx
+        self._t0 = time.perf_counter()
+        ok, frame = self.cap.read()
+        if not ok:
+            return
+        self.cur_idx += 1
+        self._render(frame, idx)
+        self._update_panel(t)
+        self.scrub.set_time(t)
+        if autoplay:
+            self.playing = True
+
+    def _toggle_play(self):
+        if self.cap is None:
+            return
+        if self.playing:
+            self._stop_play()
+        else:
+            if self.cur_idx >= self.n_frames - 2:
+                self._seek_to(0.0)
+            self._start_idx = self.cur_idx
+            self._t0 = time.perf_counter() - (self.cur_idx - self._start_idx) / self.fps
+            self.playing = True
+            self._tick()
+
+    def _stop_play(self):
+        self.playing = False
+
+    def _seek_rel(self, dt: float):
+        if self.cap is None or not getattr(self, "out", None):
+            return
+        t = max(0.0, min(self.duration - 0.05, self.cur_idx / self.fps + dt))
+        self._seek_to(t, autoplay=self.playing)
+        if self.playing:
+            self._t0 = time.perf_counter()
+
+    def _tick(self):
+        if not self.playing or self.cap is None:
+            return
+        target = self._start_idx + int((time.perf_counter() - self._t0) * self.fps * self.speed)
+        if target >= self.n_frames - 1:
+            self.playing = False
+            return
+        while self.cur_idx < target:
+            if not self.cap.grab():
+                self.playing = False
+                return
+            self.cur_idx += 1
+        ok, frame = self.cap.read()
+        if not ok:
+            self.playing = False
+            return
+        idx = self.cur_idx
+        self.cur_idx += 1
+        t = idx / self.fps
+        self._render(frame, idx)
+        self._update_panel(t)
+        self.scrub.set_time(t)
+        self.after(12, self._tick)
+
+    # ------------------------------------------------------------------
+    def _render(self, frame, idx: int):
+        disp = cv2.resize(frame, (self.disp_w, self.disp_h), interpolation=cv2.INTER_AREA)
+        sx = self.disp_w / frame.shape[1]
+        sy = self.disp_h / frame.shape[0]
+
+        mesh = None
+        if self.vres is not None and idx < len(self.vres.mesh):
+            mesh = self.vres.mesh[idx]
+
+        score = None
+        if self.vres is not None and idx < len(self.vres.series):
+            score = self.vres.series[idx].get("score")
+
+        if mesh is not None:
+            pts = (mesh * (sx, sy)).astype("int32")
+            col = (238, 211, 34) if (score is not None and score >= 55) else (238, 211, 34)
+            for grp in MESH_GROUP_POS:
+                if len(grp) >= 2:
+                    cv2.polylines(disp, [pts[grp].reshape(-1, 1, 2)], False, (34, 211, 238),
+                                  1, cv2.LINE_AA)
+            # 关键点
+            for p in pts:
+                cv2.circle(disp, (int(p[0]), int(p[1])), 1, (238, 211, 34), -1)
+
+        rgb = cv2.cvtColor(disp, cv2.COLOR_BGR2RGB)
+        self._photo = ImageTk.PhotoImage(Image.fromarray(rgb))
+        self.vcanvas.itemconfigure(self._img_item, image=self._photo)
+
+        # HUD 徽标
+        if score is not None:
+            col = color_of(score)
+            self.vcanvas.coords(self._hud_bg, 14, 14, 148, 54)
+            self.vcanvas.itemconfigure(self._hud_bg, state="normal", fill="#0d131b", outline=col)
+            self.vcanvas.itemconfigure(self._hud_tx, state="normal", text="画面压力")
+            self.vcanvas.itemconfigure(self._hud_v, state="normal", text=f"{score:.0f}  {level_of(score)}",
+                                       fill=col)
+        else:
+            for it in (self._hud_bg, self._hud_tx, self._hud_v):
+                self.vcanvas.itemconfigure(it, state="hidden")
+
+    # ------------------------------------------------------------------
+    def _win_index(self, t: float) -> int:
+        wins = self.res.windows
+        for i, w in enumerate(wins):
+            if w.t0 <= t < w.t1:
+                return i
+        return len(wins) - 1 if t >= wins[-1].t0 else 0
+
+    def _update_panel(self, t: float):
+        res = self.res
+        i = self._win_index(t)
+        w = res.windows[i]
+        self.cur_win = i
+
+        self.card_vis.set(w.visual, t)
+        self.card_pro.set(w.prosody, t)
+        self.card_txt.set(w.text, t)
+        self.gauge.set(w.score, level_of(w.score))
+
+        self.lb_time.configure(text=f"{fmt_time(t)} / {fmt_time(self.duration)}")
+        self.lb_win.configure(text=f"窗口 {w.t0:.1f}–{w.t1:.1f}s  综合 {w.score:.0f}")
+        if w.reasons:
+            txt = "依据：" + "；".join(w.reasons[:2])
+        elif w.warming:
+            txt = "基线校准期（画面通道暂不打分）"
+        else:
+            txt = "未发现明显异常"
+        self.lb_reason.configure(text=txt)
+
+    # ==================================================================
+    def _show_idle(self, main: str, sub: str = ""):
+        self.vcanvas.itemconfigure(self._idle_txt, text=main, state="normal")
+        self.vcanvas.itemconfigure(self._idle_sub, text=sub, state="normal")
+        self.vcanvas.itemconfigure(self._img_item, image="")
+        for it in (self._hud_bg, self._hud_tx, self._hud_v):
+            self.vcanvas.itemconfigure(it, state="hidden")
+
+    def _open_report(self):
+        if self.out and os.path.isfile(self.out["files"]["html"]):
+            os.startfile(self.out["files"]["html"])  # type: ignore[attr-defined]
+
+    def _on_close(self):
+        self.playing = False
+        if self.cap is not None:
+            self.cap.release()
+        self.destroy()
+
+
+def main():
+    app = App()
+    app.mainloop()
+
+
+if __name__ == "__main__":
+    main()

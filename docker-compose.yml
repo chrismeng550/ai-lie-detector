@@ -1,0 +1,16 @@
+services:
+  exam-detect:
+    build: .
+    container_name: exam-cheat-detect
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      EXAM_API_TOKEN: "${EXAM_API_TOKEN:-change-me}"
+      EXAM_CORS_ORIGINS: "${EXAM_CORS_ORIGINS:-https://exam.yourdomain.com}"
+      EXAM_WS_ORIGINS: "${EXAM_WS_ORIGINS:-https://exam.yourdomain.com}"
+      EXAM_UPLOAD_ENDPOINT: "${EXAM_UPLOAD_ENDPOINT:-}"
+      EXAM_TOKEN_TTL: "${EXAM_TOKEN_TTL:-7200}"
+    volumes:
+      - ./output:/app/output
+      - ./models:/app/models

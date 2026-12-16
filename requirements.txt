@@ -1,0 +1,21 @@
+# 核心依赖
+mediapipe>=0.10.9        # 人脸 468 关键点
+opencv-python>=4.8       # 视频读写、姿态解算、绘制
+numpy>=1.24
+scipy>=1.10              # 滤波 / 峰值检测 / 重采样
+matplotlib>=3.7          # 时间线图表
+pillow>=9.0              # 中文文字渲染
+imageio-ffmpeg>=0.4.9    # 自带 ffmpeg.exe，抽音轨用（免装环境）
+
+# Web 服务（独立部署 / 外部前端调用）
+fastapi>=0.110
+uvicorn[standard]>=0.27
+python-multipart>=0.0.9
+websockets>=12.0
+
+# 可选：语音转文字（不装也能用字幕文件）
+#   pip install faster-whisper
+# faster-whisper>=1.0
+
+# 仅生成演示素材时需要
+# pyttsx3>=2.90
