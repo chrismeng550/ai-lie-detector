@@ -74,7 +74,18 @@ python -m venv .venv
   2. Java 主系统接入：创建会话代理、Webhook 接收、复核表落地。
   3. 生产部署：HTTPS/WSS、Token 与 CORS 白名单收窄、数据保留期限。
 
-## 五、两台电脑同步方案
+## 五、两台电脑同步方案（GitHub）
+
+**完整操作手册：`docs/GITHUB_SYNC.md`**（含建仓库、推送、回家克隆、常见问题）。
+
+当前状态：本地 Git 仓库已初始化（`master`，已有提交），代理与凭证助手已配置，
+`sync_push.bat`（一键推）、`auto_sync.py` + `run_auto_sync.bat`（自动同步）已就位。
+只差：在 GitHub 网页建空仓库 `ai-lie-detector`，然后执行：
+```bash
+git remote add origin https://github.com/chrismeng550/ai-lie-detector.git
+git push -u origin master
+```
+之后双击 `run_auto_sync.bat` 即可自动同步；回家 `git clone` + `pip install -r requirements.txt`。
 
 ### WorkBuddy 任务/对话
 - 必须用**同一个账号**登录；任务记录是云端同步的。
