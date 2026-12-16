@@ -27,6 +27,7 @@ from liedetector.gui_widgets import (BG, BORDER, CYAN, DIM, GREEN,   # noqa: E40
                                      TEXT, AMBER, ChannelCard, Gauge,
                                      Scrubber, color_of, font, init_fonts,
                                      level_of)
+from liedetector.audio_player import Player                 # noqa: E402
 from liedetector.overlay import MESH_GROUP_POS, MESH_SUBSET   # noqa: E402
 from liedetector.pipeline import STAGES, run_statement        # noqa: E402
 
@@ -37,6 +38,60 @@ VIDEO_MAX_W, VIDEO_MAX_H = 1120, 400
 def fmt_time(t: float) -> str:
     t = max(0.0, t)
     return f"{int(t // 60):02d}:{t % 60:04.1f}"
+
+
+class VolumeSlider(tk.Canvas):
+    """音量滑块（0~100），深色风格，支持点击与拖动。"""
+
+    def __init__(self, master, value: float = 80, on_change=None,
+                 width: int = 108, height: int = 22):
+        super().__init__(master, width=width, height=height, bg=BG,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        self._vw, self._vh = width, height
+        self._value = float(value)
+        self._on_change = on_change
+        self._enabled = True
+        cy = height // 2
+        self._track = self.create_line(8, cy, width - 8, cy, width=4,
+                                       capstyle="round", fill="#1b2733")
+        self._fill = self.create_line(8, cy, 8, cy, width=4,
+                                      capstyle="round", fill=CYAN)
+        self._knob = self.create_oval(0, 0, 0, 0, fill="#dff8fd",
+                                      outline=CYAN, width=2)
+        self._redraw()
+        self.bind("<Button-1>", self._on_drag)
+        self.bind("<B1-Motion>", self._on_drag)
+
+    def _redraw(self):
+        x0, x1 = 8, self._vw - 8
+        x = x0 + (x1 - x0) * self._value / 100.0
+        cy = self._vh // 2
+        self.coords(self._fill, x0, cy, max(x, x0 + 0.1), cy)
+        self.coords(self._knob, x - 6, cy - 6, x + 6, cy + 6)
+        if self._enabled:
+            self.itemconfigure(self._fill, fill=CYAN)
+            self.itemconfigure(self._knob, fill="#dff8fd", outline=CYAN)
+        else:
+            self.itemconfigure(self._fill, fill="#33404f")
+            self.itemconfigure(self._knob, fill="#4b5a6b", outline="#33404f")
+
+    def _on_drag(self, e):
+        if not self._enabled:
+            return
+        x0, x1 = 8, self._vw - 8
+        x = max(x0, min(x1, e.x))
+        self.set_value((x - x0) / (x1 - x0) * 100.0, notify=True)
+
+    def set_value(self, v: float, notify: bool = False):
+        self._value = max(0.0, min(100.0, float(v)))
+        self._redraw()
+        if notify and self._on_change:
+            self._on_change(self._value)
+
+    def set_enabled(self, enabled: bool):
+        self._enabled = bool(enabled)
+        self.configure(cursor="hand2" if enabled else "arrow")
+        self._redraw()
 
 
 class App(tk.Frame):
@@ -76,6 +131,12 @@ class App(tk.Frame):
         self._photo = None
         self.disp_w = self.disp_h = 0
         self.cur_win = -1
+
+        # 音频回放 + 字幕
+        self.player = Player()
+        self.player.set_volume(0.8)
+        self.cues: list = []
+        self._sub_key = None
 
         self._build_ui()
         # 内嵌到主窗口时由主窗口统一处理关闭；独立运行时单独绑定
@@ -119,6 +180,14 @@ class App(tk.Frame):
             text="支持 mp4 / mov / mkv；有同名 .srt 字幕会自动使用",
             fill="#33404f", font=font(10))
 
+        # ---------- 字幕叠加层（画在最上层） ----------
+        self._sub_bg = self.vcanvas.create_rectangle(
+            0, 0, 0, 0, fill="#070b10", outline="", state="hidden")
+        self._sub_tx = self.vcanvas.create_text(
+            VIDEO_MAX_W // 2, VIDEO_MAX_H - 30, text="", width=VIDEO_MAX_W - 120,
+            anchor="s", justify="center", fill="#f5f9fc", font=font(12, True),
+            state="hidden")
+
         # ---------- 分析进度面板（盖在视频区上） ----------
         self.apanel = tk.Frame(self.stage, bg="#080c11")
         self._ap_title = tk.Label(self.apanel, text="", bg="#080c11", fg=TEXT, font=font(13, True))
@@ -157,6 +226,24 @@ class App(tk.Frame):
         self.lb_time.pack(side="left")
         self.lb_win = tk.Label(strip, text="", bg=BG, fg=MUTED, font=font(10))
         self.lb_win.pack(side="left", padx=(14, 0))
+
+        # 音量控制
+        tk.Label(strip, text="音量", bg=BG, fg=MUTED, font=font(9)).pack(
+            side="left", padx=(18, 4))
+        self.vol_slider = VolumeSlider(strip, value=80, on_change=self._on_volume)
+        self.vol_slider.pack(side="left")
+        self.lb_vol = tk.Label(strip, text="80%", bg=BG, fg="#9fb0c2",
+                               font=font(9), width=5, anchor="w")
+        self.lb_vol.pack(side="left", padx=(4, 0))
+
+        # 字幕开关
+        self.show_sub_var = tk.BooleanVar(value=True)
+        tk.Checkbutton(strip, text="显示字幕", variable=self.show_sub_var,
+                       command=self._refresh_subtitle, bg=BG, fg="#9fb0c2",
+                       activebackground=BG, activeforeground=TEXT,
+                       selectcolor="#1b2531", highlightthickness=0, bd=0,
+                       font=font(9)).pack(side="left", padx=(12, 0))
+
         self.lb_reason = tk.Label(strip, text="", bg=BG, fg="#9fb0c2", font=font(10), anchor="e")
         self.lb_reason.pack(side="right")
 
@@ -273,6 +360,12 @@ class App(tk.Frame):
             messagebox.showinfo("提示", "请先选择一段视频")
             return
         self._stop_play()
+        self.player.stop()
+        self.player.unload()
+        self.cues = []
+        self._hide_subtitle()
+        self.vol_slider.set_enabled(False)
+        self.lb_vol.configure(text="—", fg=DIM)
         if self.cap is not None:
             self.cap.release()
             self.cap = None
@@ -416,6 +509,28 @@ class App(tk.Frame):
         self.card_pro.set_series([w.prosody for w in res.windows], self.duration)
         self.card_txt.set_series([w.text for w in res.windows], self.duration)
 
+        # 字幕（外部字幕文件 / 语音识别结果）
+        self.cues = list(out.get("cues") or [])
+        self._sub_key = None
+        src = str(out.get("src_label") or "无")
+        if self.cues:
+            short = src.split(" ")[-1] if src.startswith(("语音识别", "字幕文件")) else src
+            self.lb_sub.configure(text=f"字幕：{short} · {len(self.cues)} 句", fg="#8fd3a0")
+
+        # 音轨：用分析时抽出的 audio.wav 回放，带音量控制
+        wav = os.path.join(out.get("out_dir", ""), "audio.wav")
+        audio_ok = bool(out.get("has_audio")) and os.path.isfile(wav) and self.player.load(wav)
+        if audio_ok:
+            self.player.set_volume(self.vol_slider._value / 100.0)
+            self.vol_slider.set_enabled(True)
+            self.lb_vol.configure(text=f"{int(round(self.vol_slider._value))}%", fg="#9fb0c2")
+        else:
+            self.vol_slider.set_enabled(False)
+            if not out.get("has_audio"):
+                self.lb_vol.configure(text="无音轨", fg=DIM)
+            else:
+                self.lb_vol.configure(text="不可用", fg=DIM)
+
         self.vcanvas.coords(self._img_item, VIDEO_MAX_W // 2, VIDEO_MAX_H // 2)
         # 分析完成后让本页获得焦点，空格 / 左右键才生效
         self.focus_set()
@@ -448,7 +563,13 @@ class App(tk.Frame):
                 self.btn_play.configure(text="❚❚ 暂停")
             except Exception:
                 pass
+            self.player.play(t)   # 音频从同一时间点开始
             self._tick()   # 必须启动帧循环，否则画面卡住不动
+        elif self.playing:
+            self.player.play(t)   # 播放中拖动进度条：音频跟着跳
+        else:
+            self.player.pause()
+            self.player.seek(t)
 
     def _toggle_play(self):
         if self.cap is None:
@@ -459,17 +580,26 @@ class App(tk.Frame):
             if self.cur_idx >= self.n_frames - 2:
                 self._seek_to(0.0)
             self._start_idx = self.cur_idx
-            self._t0 = time.perf_counter() - (self.cur_idx - self._start_idx) / self.fps
+            self._t0 = time.perf_counter()
             self.playing = True
             self.btn_play.configure(text="❚❚ 暂停")
+            self.player.play(max(self.cur_idx - 1, 0) / self.fps)
             self._tick()
 
     def _stop_play(self):
         self.playing = False
+        self.player.pause()
         try:
             self.btn_play.configure(text="▶ 播放")
         except Exception:
             pass
+
+    def _finish_play(self):
+        """播到结尾：停在最后一帧并刷新面板。"""
+        self._stop_play()
+        self.cur_idx = max(self.n_frames - 1, 0)
+        self._update_panel(self.duration)
+        self.scrub.set_time(self.duration)
 
     def _seek_rel(self, dt: float):
         if self.cap is None or not getattr(self, "out", None):
@@ -482,18 +612,26 @@ class App(tk.Frame):
     def _tick(self):
         if not self.playing or self.cap is None:
             return
-        target = self._start_idx + int((time.perf_counter() - self._t0) * self.fps * self.speed)
+        # 有音频在播时以音频时钟为准，画面与声音保持同步；否则用系统时钟
+        if self.player.playing and abs(self.speed - 1.0) < 1e-6:
+            target = int(self.player.position() * self.fps)
+        else:
+            target = self._start_idx + int((time.perf_counter() - self._t0) * self.fps * self.speed)
         if target >= self.n_frames - 1:
-            self._stop_play()
+            self._finish_play()
+            return
+        if target < self.cur_idx:
+            # 还没到下一帧的时间，稍后再检查（避免画面快放）
+            self.after(8, self._tick)
             return
         while self.cur_idx < target:
             if not self.cap.grab():
-                self.playing = False
+                self._finish_play()
                 return
             self.cur_idx += 1
         ok, frame = self.cap.read()
         if not ok:
-            self.playing = False
+            self._finish_play()
             return
         idx = self.cur_idx
         self.cur_idx += 1
@@ -501,7 +639,68 @@ class App(tk.Frame):
         self._render(frame, idx)
         self._update_panel(t)
         self.scrub.set_time(t)
-        self.after(12, self._tick)
+        self.after(8, self._tick)
+
+    # ------------------------------------------------------------------
+    def _on_volume(self, v: float):
+        self.player.set_volume(v / 100.0)
+        self.lb_vol.configure(text=f"{int(round(v))}%", fg="#9fb0c2")
+
+    # ------------------------------------------------------------------
+    # 字幕叠加显示
+    # ------------------------------------------------------------------
+    def _cue_at(self, t: float):
+        for c in self.cues:
+            if c.start - 0.05 <= t <= c.end + 0.15:
+                return c
+        return None
+
+    def _hide_subtitle(self):
+        self._sub_key = None
+        try:
+            self.vcanvas.itemconfigure(self._sub_bg, state="hidden")
+            self.vcanvas.itemconfigure(self._sub_tx, state="hidden")
+        except Exception:
+            pass
+
+    def _refresh_subtitle(self):
+        self._sub_key = None
+        if not self.show_sub_var.get():
+            self._hide_subtitle()
+            return
+        if self.cap is not None and getattr(self, "out", None):
+            t = self.cur_idx / self.fps
+            self._update_subtitle(t)
+        else:
+            self._hide_subtitle()
+
+    def _update_subtitle(self, t: float):
+        cue = self._cue_at(t) if self.show_sub_var.get() else None
+        if cue is None:
+            if self._sub_key is not None:
+                self._hide_subtitle()
+            return
+        txt = cue.text.strip()
+        spk = getattr(cue, "speaker", None)
+        if spk:
+            txt = f"【{spk}】{txt}"
+        key = (id(cue), txt, self.disp_w, self.disp_h)
+        if key == self._sub_key:
+            return
+        self._sub_key = key
+
+        cx = VIDEO_MAX_W // 2
+        by = VIDEO_MAX_H // 2 + max(self.disp_h, 200) // 2 - 14
+        wrap = max(240, min(self.disp_w - 36, VIDEO_MAX_W - 120))
+        self.vcanvas.coords(self._sub_tx, cx, by)
+        self.vcanvas.itemconfigure(self._sub_tx, text=txt, width=wrap, state="normal")
+        bbox = self.vcanvas.bbox(self._sub_tx)
+        if bbox:
+            x0, y0, x1, y1 = bbox
+            self.vcanvas.coords(self._sub_bg, x0 - 12, y0 - 7, x1 + 12, y1 + 7)
+            self.vcanvas.itemconfigure(self._sub_bg, state="normal")
+            self.vcanvas.tag_raise(self._sub_bg)
+            self.vcanvas.tag_raise(self._sub_tx)
 
     # ------------------------------------------------------------------
     def _render(self, frame, idx: int):
@@ -572,6 +771,7 @@ class App(tk.Frame):
         else:
             txt = "未发现明显异常"
         self.lb_reason.configure(text=txt)
+        self._update_subtitle(t)
 
     # ==================================================================
     def _show_idle(self, main: str, sub: str = ""):
@@ -580,6 +780,7 @@ class App(tk.Frame):
         self.vcanvas.itemconfigure(self._img_item, image="")
         for it in (self._hud_bg, self._hud_tx, self._hud_v):
             self.vcanvas.itemconfigure(it, state="hidden")
+        self._hide_subtitle()
 
     def _open_report(self):
         from liedetector.report_view import open_report
@@ -589,6 +790,10 @@ class App(tk.Frame):
     def _on_close(self):
         """释放资源；是否销毁窗口交给主程序决定。"""
         self.playing = False
+        try:
+            self.player.close()
+        except Exception:
+            pass
         if self.cap is not None:
             self.cap.release()
             self.cap = None
